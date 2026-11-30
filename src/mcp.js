@@ -4,10 +4,20 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const readline = require('node:readline');
 const { readEngineeringGit } = require('./git');
+const { createSymbols } = require('./symbols');
 const { architectureMap, indexFiles, queryGraph } = require('./engineering-graph');
 
 const { version } = require('../package.json');
 const protocols = ['2024-11-05', '2025-03-26', '2025-06-18'];
+// Written into the agents' global instructions at registration and sent as server instructions; the benchmark uses the same text.
+const agentGuidance = [
+  '## Chat Atlas code navigation',
+  'When the chat-atlas MCP tools are available, use them to find code before Grep, Glob or reading whole files:',
+  '- `locate` for any text or identifier. Hits come grouped by their enclosing function, component or handler, with its line range.',
+  '- `find_symbol` when you know or can guess the name of a function, component, type or constant.',
+  '- `outline` before opening a file longer than about 300 lines.',
+  'Then Read only the reported line range with offset and limit. Use Grep only when these tools return nothing useful, and call locate again with a new pattern rather than switching to Grep.'
+].join('\n');
 const coverage = 'Static evidence only. Complexity counts decision points (if, loops, case, catch, &&, ||, ??); hotspot score = complexity × (1 + commits in 180 days); ' +
   'test reach follows imports from test files (and, outside JS/TS, Python and C, same-named sources such as FooTest.java → Foo.java); instability = efferent ÷ (afferent + efferent). Runtime loading (HTML, config, dynamic import) is not seen, so orphans and untested files can be false positives.';
 const folderArg = { path: { type: 'string', description: 'Absolute path to a folder inside the Git worktree. Defaults to the server working directory.' },
@@ -19,7 +29,20 @@ const definitions = [
     inputSchema: { type: 'object', properties: { ...folderArg, file: { type: 'string', description: 'File path relative to the repository root (absolute paths inside it are accepted).' },
       depth: { type: 'integer', minimum: 1, maximum: 6, description: 'Importer levels to trace (default 3).' } }, required: ['file'], additionalProperties: false } },
   { name: 'architecture', description: 'Dependency map of one folder’s direct children: lines, complexity, churn, hotspot and cycle counts per child, links between them and a layer (0 = foundation, imports nothing else in scope).',
-    inputSchema: { type: 'object', properties: { ...folderArg, folder: { type: 'string', description: 'Folder relative to the repository root. Omit for the root.' } }, additionalProperties: false } }
+    inputSchema: { type: 'object', properties: { ...folderArg, folder: { type: 'string', description: 'Folder relative to the repository root. Omit for the root.' } }, additionalProperties: false } },
+  { name: 'locate', description: 'Use instead of Grep to find code. Searches repository text (case-insensitive) and groups hits by the enclosing function, component, class or handler with its line range, so you Read only that range instead of whole files. Reads current disk contents, so results stay right after edits.',
+    inputSchema: { type: 'object', properties: { path: folderArg.path, pattern: { type: 'string', description: 'Literal text to find, or a regular expression when regex is true.' },
+      regex: { type: 'boolean' }, glob: { type: 'string', description: 'Limit to matching paths, e.g. "app/**/*.tsx" or "*.css".' },
+      limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Maximum symbol groups listed (default 40).' } }, required: ['pattern'], additionalProperties: false } },
+  { name: 'find_symbol', description: 'Use instead of Grep when you know or can guess a name. Returns where a function, component, class, method, type, constant or handler is defined: file, line range and its declaration line. Exact matches first, then substring.',
+    inputSchema: { type: 'object', properties: { path: folderArg.path, name: { type: 'string' },
+      kind: { type: 'string', enum: ['function', 'class', 'interface', 'type', 'enum', 'method', 'const', 'let', 'callback'] },
+      limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Default 30.' } }, required: ['name'], additionalProperties: false } },
+  { name: 'outline', description: 'Use before reading any file over about 300 lines. Lists its functions, components, classes, types, handlers and hooks with line ranges, nested by depth; then Read only the range you need.',
+    inputSchema: { type: 'object', properties: { path: folderArg.path, file: { type: 'string', description: 'File path relative to the repository root.' },
+      depth: { type: 'integer', minimum: 0, maximum: 8, description: 'Nesting levels to list (default 1).' },
+      filter: { type: 'string', description: 'Only symbols whose name or declaration contains this text, at any depth.' },
+      limit: { type: 'integer', minimum: 1, maximum: 400, description: 'Default 150.' } }, required: ['file'], additionalProperties: false } }
 ];
 
 function loadCompiler(file = process.env.ATLAS_TYPESCRIPT) {
@@ -31,7 +54,11 @@ function loadCompiler(file = process.env.ATLAS_TYPESCRIPT) {
 }
 
 function createTools(ts, cwd = process.cwd()) {
-  const cache = new Map();
+  const cache = new Map(), symbols = createSymbols(ts);
+  const checked = folder => {
+    if (folder !== undefined && (typeof folder !== 'string' || !path.isAbsolute(folder))) throw new Error('path must be an absolute folder path.');
+    return folder || cwd;
+  };
   async function snapshot({ path: folder, refresh }) {
     if (folder !== undefined && (typeof folder !== 'string' || !path.isAbsolute(folder))) throw new Error('path must be an absolute folder path.');
     const signal = AbortSignal.timeout(120000);
@@ -71,7 +98,11 @@ function createTools(ts, cwd = process.cwd()) {
       const current = await snapshot(args), folder = typeof args.folder === 'string' ? relative(current.repo, args.folder).replace(/\/+$/, '') : '';
       if (folder && !current.graph.nodes.some(node => node.startsWith(folder + '/'))) throw new Error(`${folder} has no indexed files.`);
       return { ...header(current), ...architectureMap(current.graph, folder) };
-    }
+    },
+    locate: ({ path: folder, ...args }) => symbols.locate({ ...args, folder: checked(folder) }),
+    find_symbol: ({ path: folder, ...args }) => symbols.findSymbol({ ...args, folder: checked(folder) }),
+    outline: ({ path: folder, ...args }) => symbols.outline({ ...args, folder: checked(folder) }),
+    warm: () => symbols.warm(cwd)
   };
 }
 
@@ -83,17 +114,19 @@ function createServer(tools) {
     try { message = JSON.parse(line); } catch { return failure(null, -32700, 'Parse error'); }
     const { id, method, params = {} } = message || {};
     if (id === undefined || id === null) return; // Notifications need no response.
-    if (method === 'initialize') return reply(id, {
+    if (method === 'initialize') {
+      tools.warm?.().catch(() => { /* Queries build the index on demand. */ });
+      return reply(id, {
       protocolVersion: protocols.includes(params.protocolVersion) ? params.protocolVersion : protocols.at(-1),
       capabilities: { tools: {} }, serverInfo: { name: 'chat-atlas', version },
-      instructions: 'Read-only Chat Atlas engineering analysis of local Git repositories. Call quality_report first, then file_impact before changing a file.'
-    });
+      instructions: agentGuidance + '\n\nAlso: file_impact before changing a shared file, quality_report for risky code, architecture for folder dependencies.'
+    }); }
     if (method === 'ping') return reply(id, {});
     if (method === 'tools/list') return reply(id, { tools: definitions });
     if (method !== 'tools/call') return failure(id, -32601, `Method not found: ${method}`);
-    if (!Object.hasOwn(tools, params.name)) return failure(id, -32602, `Unknown tool: ${params.name}`);
+    if (!definitions.some(tool => tool.name === params.name)) return failure(id, -32602, `Unknown tool: ${params.name}`);
     try {
-      return reply(id, { content: [{ type: 'text', text: JSON.stringify(await tools[params.name](params.arguments || {})) }] });
+      return reply(id, { content: [{ type: 'text', text: (result => typeof result === 'string' ? result : JSON.stringify(result))(await tools[params.name](params.arguments || {})) }] });
     } catch (error) {
       return reply(id, { content: [{ type: 'text', text: error.message }], isError: true });
     }
@@ -110,4 +143,4 @@ function serve(input = process.stdin, output = process.stdout) {
 }
 
 if (require.main === module) serve();
-module.exports = { createServer, createTools, serve };
+module.exports = { agentGuidance, createServer, createTools, serve };

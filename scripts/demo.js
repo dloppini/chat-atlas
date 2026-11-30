@@ -23,7 +23,12 @@ function demoUsage(provider, i, now) {
     return { day: usageDay(now - d * 86400000), model, input: 4 * scale, cacheRead: 60 * scale, cacheWrite: 6 * scale, output: Math.round(1.5 * scale) };
   });
   const limits = provider === 'codex' && i === 0 ? { limits: { plan: 'plus', primary: { used_percent: 62, window_minutes: 300, resets_at: Math.round(now / 1000) + 5400 }, secondary: { used_percent: 91, window_minutes: 10080, resets_at: Math.round(now / 1000) + 3 * 86400 }, credits: '18.50', at: now - 300000 } } : {};
-  return { days, model, ...(provider === 'claude' && i === 3 ? { reportedCost: 1.84, linesAdded: 120, linesRemoved: 9 } : {}), ...limits };
+  // A few quarter-hour bursts per chat across the last 12 hours for the live chart.
+  const slot = 15 * 60000, recent = Array.from({ length: 3 }, (_, k) => {
+    const scale = (12 - i) * (k + 1) * 60;
+    return { at: Math.floor((now - ((i * 7 + k * 13) % 46) * slot) / slot) * slot, model, input: 4 * scale, cacheRead: 60 * scale, cacheWrite: 6 * scale, output: Math.round(1.5 * scale) };
+  });
+  return { days, recent, model, ...(provider === 'claude' && i === 3 ? { reportedCost: 1.84, linesAdded: 120, linesRemoved: 9 } : {}), ...limits };
 }
 function demo() {
   const now = Date.now();

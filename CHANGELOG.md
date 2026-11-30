@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.61 - 30 November 2026
+
+- Understand a file, not only its dependencies: selecting a file in **Architecture** shows the comment at its top, its role, which files and folders use it, its tests, its last three commits and its most complex functions. Each dependency link names the functions it imports, or "whole module". **What this file offers to others** lists each export with the files that use it, and **Where to start reading** walks through the file's main functions and then the helpers each one uses, with a link to each line. Choose **Refresh analysis** once so existing snapshots record import names.
+- Ask an agent to explain a file: **Copy explain prompt** copies a prompt with this evidence, ready to paste into a Claude Code or Codex chat.
+- Turn features on and off in one place: the settings button now opens **Features**, with switches for agent tools (MCP), highlighting active files, behind-main alerts, chat notifications, opening Claude in a terminal and sidebar subfolders, each with a short explanation. **All settings…** still opens VS Code Settings. Switching agent tools off removes the Chat Atlas MCP server from Claude Code and Codex.
+- Watch the last 12 hours of usage: **Usage** opens with tokens and estimated cost per 15 minutes, with cached input shown apart from fresh input and output. The chart updates every minute while Usage is open.
+- Let agents find code with fewer tokens: the MCP server adds `locate` (text search grouped by the enclosing function, with its line range), `find_symbol` (where a function, component, type or constant is defined) and `outline` (a file's functions, types and handlers with line ranges). They read the files currently on disk, so results stay right after an agent edits code. **Connect agents** also appends a short navigation section to your global `CLAUDE.md` and `AGENTS.md`, between `chat-atlas` markers, only once and without changing existing text; delete the block to remove it.
+- Start VS Code faster: Engineering snapshots are now stored in a file in Chat Atlas's storage folder instead of the extension state VS Code loads at every start. Existing snapshots move there on the next save.
+- Pull and push safely while the behind-main check runs: the background fetch now holds the repository, so a Pull or Push started at the same moment is refused with a message instead of racing it.
+- Keep later board changes saved after a storage error: one failed save no longer stops the saves that follow.
+- Open a chat without making it look active: a card's last activity, its **Active** time, the blue recent tint, **Updated** and the **Last updated** sort now come from the chat's newest message or agent step. Before, opening, resuming or renaming a chat rewrote the transcript or Codex's title index and reset them, as happened for most recently opened Claude chats.
+
 ## 0.1.60 - 28 November 2026
 
 - Keep your computer responsive: when a Git check times out or is canceled, Chat Atlas now ends the real `git.exe` on Windows, not only its launcher, so slow repositories no longer pile up background Git processes. A project inside a very large repository, such as one accidentally created in your home folder, is skipped by the sidebar Git check for 30 minutes after a timeout, and the Git view no longer watches a repository at your home folder or a drive root.

@@ -495,6 +495,18 @@ test('Token usage counts each Claude message once, derives Codex turns from cumu
   assert.deepEqual([999, 1200, 2_400_000, 12_000_000].map(formatTokens), ['999', '1k', '2.4M', '12M']);
 });
 
+test('Recent usage keeps 15-minute slots from the last day for the live chart', () => {
+  const now = Date.now(), slot = 15 * 60000, iso = ms => new Date(ms).toISOString();
+  const usage = (id, at, output) => ({ type: 'assistant', timestamp: iso(at), message: { id: 'msg_' + id, model: 'claude-opus-5-5', usage: { input_tokens: 1, cache_read_input_tokens: 10, output_tokens: output }, content: [] } });
+  const s = parseSession('claude', `${id}.jsonl`, [{ type: 'user', sessionId: id, cwd: '/code/demo', timestamp: iso(now), message: { content: 'Recent' } },
+    usage('a', now - 60000, 5), usage('b', now - 60000, 7), usage('c', now - 3 * 3600e3, 2), usage('old', now - 30 * 3600e3, 9)], stat);
+  const recent = s.usage.recent.sort((a, b) => a.at - b.at);
+  assert.equal(recent.length, 2);
+  assert.ok(recent.every(e => e.at % slot === 0 && e.at > now - 86400e3));
+  assert.deepEqual(recent.map(e => e.output), [2, 12]);
+  assert.equal(s.usage.days.reduce((n, d) => n + d.output, 0), 23);
+});
+
 test('Claude AI titles rank above compaction summaries, and cost-state supplies lines changed and the reported cost', () => {
   const records = [{ type: 'user', sessionId: id, cwd: '/code/demo', timestamp: '2026-10-01T12:00:00Z', message: { content: 'Build the importer' } },
     { type: 'summary', summary: 'Importer work summary' }, { type: 'ai-title', aiTitle: 'Importer validation' },
@@ -503,4 +515,21 @@ test('Claude AI titles rank above compaction summaries, and cost-state supplies 
   assert.equal(s.title, 'Importer validation');
   assert.deepEqual([s.usage.reportedCost, s.usage.linesAdded, s.usage.linesRemoved, s.usage.days], [1.25, 40, 3, []]);
   assert.equal(parseSession('claude', `${id}.jsonl`, [records[0], records[1], { type: 'custom-title', customTitle: 'My title' }, records[2]], stat).title, 'My title');
+});
+
+test('Last activity comes from messages and agent steps, not from opening the chat', () => {
+  const iso = ms => new Date(ms).toISOString(), worked = stat.mtimeMs - 3 * 3600e3;
+  const records = [
+    { type: 'user', sessionId: id, cwd: '/code/demo', timestamp: iso(worked - 60000), message: { content: 'Fix the build' } },
+    { type: 'assistant', timestamp: iso(worked), message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }] } },
+    // Resuming or viewing the chat later appends bookkeeping records and moves the file time to stat.mtimeMs.
+    { type: 'permission-mode', permissionMode: 'default', sessionId: id },
+    { type: 'file-history-snapshot', messageId: 'x', snapshot: { timestamp: iso(stat.mtimeMs) } }
+  ];
+  assert.equal(parseSession('claude', `${id}.jsonl`, records, stat).updatedAt, worked);
+  const codex = parseSession('codex', `rollout-${id}.jsonl`, [{ type: 'session_meta', timestamp: iso(worked - 60000), payload: { id, cwd: '/code/demo', timestamp: iso(worked - 60000) } },
+    { type: 'response_item', timestamp: iso(worked), payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done.' }] } },
+    { type: 'turn_context', timestamp: iso(stat.mtimeMs), payload: { cwd: '/code/demo' } }], stat, { thread_name: 'Renamed', updated_at: iso(stat.mtimeMs) });
+  assert.equal(codex.updatedAt, worked);
+  assert.equal(parseSession('claude', `${id}.jsonl`, [{ type: 'user', sessionId: id, cwd: '/code/demo', message: { content: 'No timestamps' } }], stat).updatedAt, stat.mtimeMs);
 });

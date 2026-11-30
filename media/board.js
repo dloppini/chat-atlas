@@ -65,6 +65,56 @@ function restoreScrollPosition(pageScroll) {
   for (const column of board.querySelectorAll('.column')) column.querySelector('.column-cards').scrollTop = columnScroll.get(`${board.dataset.view}:${board.dataset.mode}:${column.dataset.group}`) || 0;
   window.scrollTo({ ...pageScroll, behavior: 'instant' });
 }
+let features = null, mcpBusy = false;
+// One list for every on/off feature; extension settings round-trip through the host so VS Code settings stay the source of truth.
+function renderFeatures() {
+  if (!$('features-menu').matches(':popover-open')) return;
+  const f = features || {}, mcp = f.mcp, setting = (key, value) => send({ type: 'setFeature', key, value });
+  const agents = mcp ? [mcp.claude && 'Claude Code', mcp.codex && 'Codex'].filter(Boolean) : [];
+  const rows = [
+    mcp !== null && { id: 'mcp', name: 'Agent tools (MCP)', on: agents.length > 0, busy: mcpBusy || !features,
+      state: !features ? 'Checking…' : mcpBusy ? 'Updating…' : agents.length ? `Connected to ${agents.join(' and ')}` : 'Not connected',
+      help: 'Registers the Chat Atlas MCP server with Claude Code and Codex, so agents can search your past chats and query the Engineering analysis (architecture, quality, impact) instead of grepping. Takes effect in new agent sessions. Turning it off removes the registration; the guidance block in CLAUDE.md / AGENTS.md stays until you delete it.',
+      toggle: on => { mcpBusy = true; renderFeatures(); send({ type: 'registerMcp', connect: on }); } },
+    { id: 'highlight', name: 'Highlight active files', on: f.highlightActiveFiles === true, state: f.highlightActiveFiles ? 'On' : 'Off',
+      help: 'Marks the files that running Claude Code and Codex chats touched most recently, in the VS Code Explorer and the Chat Atlas Files view. Keeps watching for activity even while the board is closed.',
+      toggle: on => setting('highlightActiveFiles', on) },
+    { id: 'behind', name: 'Behind-main alerts', on: f.checkBehindMain === true, state: f.checkBehindMain ? 'On' : 'Off',
+      help: "Fetches each linked project's remote at most every 10 minutes and notifies you when your branch is behind the remote main branch. Only remote-tracking branches are updated; your files and branches are never changed.",
+      toggle: on => setting('checkBehindMain', on) },
+    { id: 'notify', name: 'Chat notifications', on: !!f.notifications && f.notifications !== 'off', choice: f.notifications || 'questions',
+      choices: [['off', 'Off'], ['questions', 'Questions'], ['all', 'Questions + finished']],
+      help: 'Shows a VS Code notification with an Open chat button when a chat asks you a question, or also when a running task finishes. Detected from local transcripts; permission prompts are not recorded there.',
+      change: value => setting('notifications', value) },
+    { id: 'terminal', name: 'Open Claude in terminal', on: f.claudeTerminal === true, state: f.claudeTerminal ? 'Terminal' : 'Chat window',
+      help: 'When on, Claude conversations, new Claude chats and handoffs open in an integrated terminal running the claude CLI. When off, they open in the Claude Code chat window.',
+      toggle: on => setting('claudeTileAction', on ? 'terminal' : 'chatWindow') },
+    { id: 'subfolders', name: 'Subfolders in sidebar', on: showSubfolders, state: showSubfolders ? 'Shown' : 'Hidden',
+      help: 'Lists the subfolders where chats ran under each project in the sidebar, so you can filter the board to one subfolder.',
+      toggle: () => $('subfolder-toggle').click() }
+  ].filter(Boolean);
+  $('feature-list').replaceChildren(...rows.map(row => {
+    const li = el('li', `feature-row${row.on ? ' on' : ''}`), label = `feature-${row.id}`, tip = `feature-${row.id}-help`;
+    const text = el('div', 'feature-text'), name = el('span', 'feature-name', row.name); name.id = label;
+    text.append(name);
+    if (row.state) text.append(el('span', 'feature-state', row.state));
+    const help = el('button', 'feature-help'); help.type = 'button'; help.setAttribute('aria-label', `About ${row.name}`); help.setAttribute('aria-describedby', tip);
+    help.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.5v.4"/><path d="M12 16.6v.2"/></svg>';
+    const bubble = el('span', 'feature-tip', row.help); bubble.id = tip; bubble.setAttribute('role', 'tooltip');
+    let control;
+    if (row.choices) {
+      control = el('select', 'feature-choice'); control.setAttribute('aria-labelledby', label);
+      control.append(...row.choices.map(([value, text]) => { const o = el('option', '', text); o.value = value; o.selected = value === row.choice; return o; }));
+      control.addEventListener('change', () => row.change(control.value));
+    } else {
+      control = button('', 'feature-switch', () => row.toggle(!row.on));
+      control.setAttribute('role', 'switch'); control.setAttribute('aria-checked', String(row.on)); control.setAttribute('aria-labelledby', label);
+      control.disabled = !!row.busy;
+      control.append(el('span', 'feature-knob'));
+    }
+    li.append(text, help, bubble, control); return li;
+  }));
+}
 function showNotice(message) {
   const pageScroll = { left: window.scrollX, top: window.scrollY };
   $('notice').textContent = message; $('notice').hidden = false;
@@ -731,6 +781,79 @@ function unanalyzedReason(file) {
   const ext = /\.([^./]+)$/.exec(file)?.[1];
   return `${ext ? '.' + ext + ' files are' : 'This file is'} not analyzed. Dependencies and quality cover ${engineeringLanguages}.`;
 }
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+function engineeringLine(file, line, text) {
+  return button(text, 'quiet engineering-file', () => requestEngineering('engineeringOpen', { target: file, line }), `Open ${text} in ${file} at line ${line}`);
+}
+// What the selected file is for and where it sits: top comment, role, users, tests, recent commits and complex functions.
+function renderFileBrief(content, graph, selected) {
+  const brief = graph.brief, section = el('section', 'eng-brief');
+  if (brief.purpose) section.append(el('p', 'eng-purpose', brief.purpose));
+  const facts = el('div', 'eng-facts');
+  const fact = (label, ...values) => { const item = el('span', 'eng-fact'); item.append(el('span', 'eng-fact-label', label), ...values); facts.append(item); };
+  fact('Role', el('b', '', brief.role));
+  if (brief.usedBy.files) fact('Used by', el('b', '', `${plural(brief.usedBy.files, 'file')} in ${brief.usedBy.folders.join(', ')}`));
+  if (brief.exports) fact('Offers', el('b', '', plural(brief.exportTotal, 'export')));
+  const tests = graph.tests.filter(file => file !== selected);
+  if (tests.length) fact('Tests', ...tests.slice(0, 3).map(engineeringFile), ...(tests.length > 3 ? [el('span', 'eng-when', `+${tests.length - 3}`)] : []));
+  section.append(facts);
+  const columns = el('div', 'eng-brief-columns');
+  const column = (heading, rows) => { const part = el('div'), list = el('ul', 'engineering-list'); for (const row of rows) list.append(row); part.append(el('h3', '', heading), list); columns.append(part); };
+  if (brief.commits.length) column('Recent changes', brief.commits.map(commit => {
+    const item = el('li', 'eng-commit');
+    item.append(el('span', 'eng-hash', commit.hash), el('span', 'eng-subject', commit.subject), el('span', 'eng-when', commit.when));
+    return item;
+  }));
+  if (brief.watch.length || brief.shortcuts) column('Watch out', [...brief.watch.map(fn => {
+    const item = el('li', 'eng-row');
+    item.append(engineeringLine(selected, fn.line, fn.name), el('span', 'eng-when', `${fn.lines} lines · complexity ${fn.complexity}`));
+    return item;
+  }), ...(brief.shortcuts ? [el('li', 'eng-when', `${plural(brief.shortcuts, '“shortcut:” comment')} marking a known limit`)] : [])]);
+  if (columns.childElementCount) section.append(columns);
+  content.append(section);
+}
+// What the file offers other files, and a reading order through its functions.
+function renderFileGuide(content, brief, selected) {
+  if (brief.exports?.length) {
+    content.append(el('h2', '', `What this file offers to others · ${brief.exportTotal}`),
+      el('p', 'eng-caption', brief.namesKnown ? 'Functions and values other files can import from it, most used first, with the files that use each one.'
+        : 'Functions and values other files can import from it. Refresh analysis to see which files use each one.'));
+    const list = el('ul', 'engineering-list eng-guide');
+    for (const item of brief.exports) {
+      const row = el('li'), head = el('div', 'eng-row'), users = el('span', 'eng-row');
+      head.append(engineeringLine(selected, item.line, item.name === 'default' ? 'default export' : item.name), users);
+      if (item.users.length) users.append(el('span', 'eng-when', 'used by'), ...item.users.map(engineeringFile));
+      else if (brief.namesKnown) users.append(el('span', 'eng-when', 'not imported by name'));
+      row.append(head);
+      if (item.doc) row.append(el('p', 'eng-doc', item.doc));
+      list.append(row);
+    }
+    content.append(list);
+    if (brief.exportTotal > brief.exports.length) content.append(el('p', 'eng-caption', `Showing ${brief.exports.length} of ${brief.exportTotal}.`));
+    if (brief.wholeModule.length) {
+      const whole = el('p', 'eng-caption eng-row', 'Imported as a whole module by');
+      whole.append(...brief.wholeModule.map(engineeringFile));
+      content.append(whole);
+    }
+  }
+  if (!brief.reading.length) return;
+  content.append(el('h2', '', 'Where to start reading'),
+    el('p', 'eng-caption', `The main functions first, then the helpers each one uses.${brief.functions > brief.reading.length ? ` First ${brief.reading.length} of ${brief.functions} functions.` : ''}`));
+  const list = el('ol', 'eng-reading eng-guide');
+  for (const step of brief.reading) {
+    const item = el('li'), head = el('div', 'eng-row');
+    head.append(engineeringLine(selected, step.line, step.name), el('span', 'eng-when', ['line ' + step.line, step.exported && 'exported', step.complexity >= 10 && 'complexity ' + step.complexity].filter(Boolean).join(' · ')));
+    item.append(head);
+    if (step.doc) item.append(el('p', 'eng-doc', step.doc));
+    if (step.uses.length) {
+      const uses = el('p', 'eng-row eng-uses');
+      uses.append(el('span', 'eng-when', 'uses'), ...step.uses.map(use => engineeringLine(selected, use.line, use.name)));
+      item.append(uses);
+    }
+    list.append(item);
+  }
+  content.append(list);
+}
 function renderEngineeringGraph(content, graph, indexed) {
   const evidence = engineeringEvidence(indexed);
   if (engineeringView === 'architecture' && graph?.map && evidence) renderEngineeringMap(content, graph.map, graph.selected);
@@ -747,8 +870,10 @@ function renderEngineeringGraph(content, graph, indexed) {
     actions.append(button('Open file', 'quiet', () => requestEngineering('engineeringOpen', { target: selected })));
     const analyzed = evidence && !!graph.metrics;
     if (engineeringView === 'architecture' && analyzed) actions.append(button('Analyze impact', 'quiet', () => switchEngineering('impact')));
+    if (engineeringView === 'architecture' && analyzed && graph.brief) actions.append(button('Copy explain prompt', 'quiet', () => requestEngineering('engineeringCopy', { ...filters, brief: 'explain' }),
+      'Copy a prompt that asks a coding agent to explain this file, with the evidence shown here'));
     if (engineeringView === 'impact' && analyzed) actions.append(button('Copy agent brief', 'quiet', () => requestEngineering('engineeringCopy', filters)));
-    toolbar.append(el('h2', 'engineering-path', engineeringView === 'architecture' ? 'Dependency neighborhood' : selected), actions);
+    toolbar.append(el('h2', 'engineering-path', selected), actions);
     content.append(toolbar);
     if (!evidence) {
       content.append(el('p', 'eng-notice', indexed.sourceFiles ? unanalyzedReason('.js') : `No supported source files in this snapshot. Dependencies and quality cover ${engineeringLanguages}.`));
@@ -759,9 +884,13 @@ function renderEngineeringGraph(content, graph, indexed) {
         const row = el('div', 'engineering-relationship');
         row.append(engineeringFile(other), button(`${edge.from}:${edge.line}${distance ? ' · depth ' + distance : ''}`, 'quiet engineering-file',
           () => requestEngineering('engineeringOpen', { target: edge.from, destination: edge.to, line: edge.line }), `Open import evidence in ${edge.from} at line ${edge.line}`));
+        // What flows along the import: the names it takes, or the whole module.
+        if (edge.names) row.append(el('span', 'eng-names', edge.names.map(name => name === '*' ? 'whole module' : name).join(', ')));
         return row;
       };
       if (engineeringView === 'architecture') {
+        if (graph.brief) renderFileBrief(content, graph, selected);
+        content.append(el('h2', '', 'Dependency neighborhood'));
         const neighborhood = el('div', 'engineering-neighborhood');
         const dependents = el('section'), focus = el('section', 'eng-focus'), dependencies = el('section');
         engineeringList(dependents, `Imported by · ${graph.direct.length}`, graph.direct.map(edge => relationship(edge, edge.from)));
@@ -782,6 +911,7 @@ function renderEngineeringGraph(content, graph, indexed) {
           ...[...dependents.querySelectorAll('li')].map(item => ({ from: item, to: focus, horizontal: true })),
           ...[...dependencies.querySelectorAll('li')].map(item => ({ from: focus, to: item, horizontal: true }))
         ]);
+        if (graph.brief) renderFileGuide(content, graph.brief, selected);
       } else {
         engineeringList(content, 'Direct dependencies', graph.dependencies.map(edge => relationship(edge, edge.to)));
         engineeringList(content, 'Dependents by depth', graph.dependents.map(edge => relationship(edge, edge.from, edge.distance)));
@@ -1481,7 +1611,8 @@ function renderUsage() {
     ['Estimated cost', costLabel(sum)], ['Conversations', sum.chats.size]]) {
     const item = el('div', 'eng-stat'); item.append(el('dt', '', label), el('dd', '', String(value))); stats.append(item);
   }
-  content.append(stats);
+  content.append(stats, el('h2', '', 'Last 12 hours'), el('div', 'usage-live'));
+  renderUsageRecent(scope);
   const limits = data.sessions.filter(s => s.usage?.limits).map(s => s.usage.limits).sort((a, b) => b.at - a.at)[0];
   if (limits && scope.some(s => s.provider === 'codex')) {
     content.append(el('h2', '', 'Codex plan'));
@@ -1513,6 +1644,59 @@ function renderUsage() {
   content.append(el('h2', '', 'Largest conversations'), engineeringTable([['Conversation', false], ['Project', false], ['Model', false], ['Tokens', false], ['Cost', true]],
     chats.map(([, c, list]) => { const s = list[0].session; return [button(s.title, 'quiet engineering-file', () => { selectProjectView(false); select(s); }, `Open ${s.title}`), s.project, s.usage.model || '', usageAmount(c, chats[0][1].total), costLabel(c)]; })));
 }
+// 48 quarter-hour slots ending with the current one; the last bar fills in as the chats work.
+const USAGE_SLOT = 15 * 60000, USAGE_SLOTS = 48;
+function renderUsageRecent(scope) {
+  const root = document.querySelector('#usage-content .usage-live'); if (!root) return;
+  const end = Math.floor(Date.now() / USAGE_SLOT) * USAGE_SLOT, start = end - (USAGE_SLOTS - 1) * USAGE_SLOT;
+  const slots = Array.from({ length: USAGE_SLOTS }, (_, i) => ({ at: start + i * USAGE_SLOT, entries: [] }));
+  for (const s of scope) for (const e of s.usage?.recent || []) if (e.at >= start && e.at <= end) slots[(e.at - start) / USAGE_SLOT].entries.push({ ...e, key: s.key });
+  for (const slot of slots) slot.sum = sumUsage(slot.entries);
+  const total = sumUsage(slots.flatMap(slot => slot.entries));
+  const time = ms => new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  root.replaceChildren();
+  const head = el('p', 'usage-live-head');
+  head.append(el('strong', '', formatTokens(total.total) + ' tokens'), document.createTextNode(` · ≈ ${costLabel(total)} · ${total.chats.size} ${total.chats.size === 1 ? 'chat' : 'chats'} · ${formatTokens(total.output)} out`));
+  root.append(head);
+  if (!total.total) { root.append(el('p', 'usage-dim', 'No tokens used in the last 12 hours.')); return; }
+  const peakTokens = Math.max(...slots.map(slot => slot.sum.total)), peakCost = Math.max(...slots.map(slot => slot.sum.estimate || 0));
+  const busiest = slots.reduce((a, b) => b.sum.total > a.sum.total ? b : a);
+  const chart = el('div', 'usage-live-chart');
+  chart.setAttribute('role', 'img');
+  chart.setAttribute('aria-label', `Tokens and estimated cost per 15 minutes from ${time(start)} to now: ${formatTokens(total.total)} tokens, ${costLabel(total)}. Busiest at ${time(busiest.at)} with ${formatTokens(busiest.sum.total)} tokens.`);
+  const series = [['Tokens', 'tokens', peakTokens, formatTokens(peakTokens)], ['Cost', 'cost', peakCost, fmtCost(peakCost)]];
+  for (const [label, kind, peak, peakText] of series) {
+    const row = el('div', 'usage-live-row ' + kind), bars = el('div', 'usage-live-bars');
+    const legend = el('div', 'usage-live-label'); legend.append(el('span', '', label), el('span', 'usage-dim', 'max ' + peakText));
+    for (const slot of slots) {
+      const d = slot.sum, col = el('span', slot.at === end ? 'now' : '');
+      col.title = `${time(slot.at)}–${time(slot.at + USAGE_SLOT)}${slot.at === end ? ' (now)' : ''}
+${formatTokens(d.total)} tokens (${formatTokens(d.cacheRead)} cached, ${formatTokens(d.output)} out) · ≈ ${costLabel(d)}`;
+      const value = kind === 'tokens' ? d.total : d.estimate || 0;
+      if (value > 0) {
+        if (kind === 'tokens') {
+          // Cached reads dominate the volume, so they sit underneath in a softer tone and fresh tokens stay visible.
+          const cached = el('i', 'cached'), fresh = el('i');
+          cached.style.blockSize = d.cacheRead / peak * 100 + '%'; fresh.style.blockSize = (d.total - d.cacheRead) / peak * 100 + '%';
+          col.append(fresh, cached);
+        } else { const bar = el('i'); bar.style.blockSize = value / peak * 100 + '%'; col.append(bar); }
+      }
+      bars.append(col);
+    }
+    row.append(legend, bars); chart.append(row);
+  }
+  const axis = el('div', 'usage-live-axis'); axis.append(el('span'));
+  const ticks = el('div', 'usage-live-ticks');
+  slots.forEach(({ at }, i) => {
+    const d = new Date(at); if (d.getMinutes() || d.getHours() % 3 || i > USAGE_SLOTS - 4) return;
+    const tick = el('span', '', time(at)); tick.style.gridColumn = `${i + 1} / span ${Math.min(12, USAGE_SLOTS - i)}`; ticks.append(tick);
+  });
+  axis.append(ticks); chart.append(axis);
+  const key = el('p', 'usage-live-key usage-dim');
+  for (const [className, text] of [['fresh', 'Input and output'], ['cached', 'Cached input'], ['cost', 'Estimated cost']]) { const item = el('span'); item.append(el('i', className), document.createTextNode(text)); key.append(item); }
+  root.append(chart, key);
+}
+setInterval(() => { if (!$('usage-panel').hidden) renderUsageRecent(project ? data.sessions.filter(s => projectGroupKey(s) === project) : data.sessions); }, 60000);
 function renderDetail() {
   const s = data.sessions.find(s => s.key === detailKey); if (!s) return;
   const root = $('detail'); root.replaceChildren();
@@ -1706,8 +1890,10 @@ window.addEventListener('message', e => {
   if (m.type === 'mcpRegistered') {
     const button = $('engineering-mcp');
     button.disabled = false; button.removeAttribute('aria-busy'); button.textContent = 'Connect agents';
+    mcpBusy = false;
     showNotice(m.text);
   }
+  if (m.type === 'features' && m.features) { features = m.features; renderFeatures(); }
   if (m.type === 'projectPicked' && data.projectCatalog.some(item => item.key === m.key)) { chooseProject(m.key); if (m.git) selectProjectView(true); }
 });
 $('search').value = query;
@@ -1764,7 +1950,15 @@ $('new-chat-codex').addEventListener('click', () => startNewChat('codex'));
 $('new-chat-claude').addEventListener('click', () => startNewChat('claude'));
 $('close-new-chat').addEventListener('click', () => $('new-chat-dialog').close());
 $('new-chat-dialog').addEventListener('close', () => { newChatTarget = null; });
-$('settings').addEventListener('click', () => send({ type: 'settings' }));
+$('all-settings').addEventListener('click', () => { $('features-menu').hidePopover(); send({ type: 'settings' }); });
+$('features-menu').addEventListener('beforetoggle', e => {
+  if (e.newState !== 'open') return;
+  const r = $('settings').getBoundingClientRect(), menu = $('features-menu');
+  menu.style.top = `${r.bottom + 6}px`;
+  const width = document.documentElement.clientWidth;
+  menu.style.right = `${Math.max(16, Math.min(width - r.right, width - 16 - Math.min(380, width - 32)))}px`;
+});
+$('features-menu').addEventListener('toggle', e => { $('settings').setAttribute('aria-expanded', String(e.newState === 'open')); if (e.newState === 'open') renderFeatures(); });
 $('feedback').addEventListener('click', () => send({ type: 'feedback' }));
 $('sidebar-toggle').addEventListener('click', () => {
   if (narrowWorkspace.matches) drawer.showModal();
@@ -1786,7 +1980,7 @@ $('project-form').addEventListener('submit', e => {
   e.preventDefault(); $('project-error').hidden = true; $('project-submit').disabled = true;
   send(projectDialogTarget ? { type: 'linkProjectFolder', projectKey: projectDialogTarget, folder: $('project-folder').value } : { type: 'createProject', key: projectDialogKey, name: $('project-name').value, folder: $('project-folder').value });
 });
-$('subfolder-toggle').addEventListener('click', () => { showSubfolders = !showSubfolders; subfolderFilter = null; persistSidebar(); render(); });
+$('subfolder-toggle').addEventListener('click', () => { showSubfolders = !showSubfolders; subfolderFilter = null; persistSidebar(); render(); renderFeatures(); });
 $('hidden-projects').addEventListener('click', () => $('hidden-projects-dialog').showModal());
 $('close-hidden-projects').addEventListener('click', () => $('hidden-projects-dialog').close());
 const sidebarResizer = $('sidebar-resizer');

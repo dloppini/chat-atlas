@@ -8,6 +8,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { readGitDashboard, readGitDiff, runGitOperation, readOnlyGit, readGitStatusCodes, readCurrentBranch, readBehindMain } = require('./git');
 const { createEngineering } = require('./engineering');
+const { agentGuidance } = require('./mcp');
 const crypto = require('node:crypto');
 const { SessionIndex, reconcile, publicSessions, UUID, passages, searchPatterns, lastMatch, fileMatch } = require('./core');
 const { usageDay, formatTokens } = require('../media/projects');
@@ -46,7 +47,9 @@ function activate(context) {
   const locatedSessions = () => state.relocatedFolders ? current.sessions.map(located) : current.sessions;
   const catalog = () => projectCatalog(locatedSessions(), state.customProjects || [], state.projectNames);
   let writeQueue = Promise.resolve();
-  const save = () => { const snapshot = structuredClone(state); writeQueue = writeQueue.then(() => context.globalState.update('boardState', snapshot)); return writeQueue; };
+  // Writes stay in order; a failed write rejects for its caller only, so later saves still run.
+  const persist = (key, value) => (writeQueue = writeQueue.catch(() => {}).then(() => context.globalState.update(key, value)));
+  const save = () => persist('boardState', structuredClone(state));
   const post = data => panel?.webview.postMessage(data);
   function compilerFile() {
     const bundled = vscode.extensions?.getExtension('vscode.typescript-language-features');
@@ -74,8 +77,17 @@ function activate(context) {
   }
   const runAgent = (file, args, env) => new Promise((resolve, reject) => execFile(file, args, { timeout: 30000, windowsHide: true, env: { ...process.env, ...env } },
     (error, stdout, stderr) => error ? reject(Object.assign(error, { detail: String(stderr || stdout).trim().split('\n').pop() })) : resolve()));
-  // Registers through each agent's own CLI, so their config files are never edited directly.
-  async function registerMcp() {
+  // Agents prefer their built-in Grep over MCP tools unless told otherwise, so registration also adds a marked
+  // block to the agent's global instructions file. The file is only ever appended to, never rewritten; when a block
+  // is already there (even one the user edited), the file is left untouched.
+  async function addGuidance(file) {
+    const text = await fs.readFile(file, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
+    if (text.includes('<!-- chat-atlas:start -->')) return;
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.appendFile(file, (text ? (text.endsWith('\n') ? '\n' : '\n\n') : '') + `<!-- chat-atlas:start -->\n${agentGuidance}\n<!-- chat-atlas:end -->\n`);
+  }
+  // Registers through each agent's own CLI, so their MCP config files are never edited directly.
+  async function registerMcp(connect = true) {
     if (vscode.env.remoteName) throw new Error('The MCP server is available in local VS Code windows.');
     await launcherReady;
     await fs.access(mcpLauncher).catch(() => { throw new Error('The MCP launcher could not be written to VS Code storage.'); });
@@ -85,27 +97,73 @@ function activate(context) {
     const agents = [
       { name: 'Claude Code', fallback: 'claude', env: c.get('claudeHome') ? { CLAUDE_CONFIG_DIR: c.get('claudeHome') } : {},
         bundled: claude && path.join(claude.extensionPath, 'resources', 'native-binary', process.platform === 'win32' ? 'claude.exe' : 'claude'),
-        remove: ['mcp', 'remove', '--scope', 'user', 'chat-atlas'], add: ['mcp', 'add', '--scope', 'user', 'chat-atlas', '--', 'node', mcpLauncher] },
+        remove: ['mcp', 'remove', '--scope', 'user', 'chat-atlas'], add: ['mcp', 'add', '--scope', 'user', 'chat-atlas', '--', 'node', mcpLauncher],
+        guidance: path.join(settings().claudeHome, 'CLAUDE.md') },
       { name: 'Codex', fallback: 'codex', env: c.get('codexHome') ? { CODEX_HOME: c.get('codexHome') } : {},
         bundled: codex && await codexBinary(codex.extensionPath).catch(() => undefined),
-        remove: ['mcp', 'remove', 'chat-atlas'], add: ['mcp', 'add', 'chat-atlas', '--', 'node', mcpLauncher] }
+        remove: ['mcp', 'remove', 'chat-atlas'], add: ['mcp', 'add', 'chat-atlas', '--', 'node', mcpLauncher],
+        guidance: path.join(settings().codexHome, 'AGENTS.md') }
     ];
-    const registered = [], failed = [];
+    const registered = [], failed = [], guided = [];
     for (const agent of agents) {
       const binary = agent.bundled && await fs.stat(agent.bundled).then(stat => stat.isFile() && agent.bundled, () => false) || agent.fallback;
+      if (!connect) {
+        try { await runAgent(binary, agent.remove, agent.env); registered.push(agent.name); }
+        catch (error) { if (error.code !== 'ENOENT' && (await mcpStatus())[agent.fallback]) failed.push(`${agent.name}: ${error.detail || error.message}`); }
+        continue;
+      }
       try {
         await runAgent(binary, agent.remove, agent.env).catch(() => { /* Nothing registered yet. */ });
         await runAgent(binary, agent.add, agent.env);
         registered.push(agent.name);
       } catch (error) {
         if (error.code !== 'ENOENT') failed.push(`${agent.name}: ${error.detail || error.message}`);
+        continue;
       }
+      try { await addGuidance(agent.guidance); guided.push(agent.guidance); }
+      catch (error) { failed.push(`Navigation guidance could not be added to ${agent.guidance}: ${error.message}`); }
     }
+    if (!connect) return [registered.length ? `Chat Atlas MCP server removed from ${registered.join(' and ')}. Navigation guidance stays in each agent's instructions file between chat-atlas markers; delete it there if you no longer want it.` : 'No agent had the Chat Atlas MCP server registered.', ...failed].join(' ');
     if (!registered.length && !failed.length) throw new Error('Install Claude Code or Codex to connect an agent.');
-    return [registered.length && `Chat Atlas MCP server registered with ${registered.join(' and ')}. Start a new agent session to use it.`, ...failed].filter(Boolean).join(' ');
+    return [registered.length && `Chat Atlas MCP server registered with ${registered.join(' and ')}. Start a new agent session to use it.`,
+      guided.length && `Navigation guidance is in ${guided.join(' and ')}, between chat-atlas markers; delete that block to remove it.`, ...failed].filter(Boolean).join(' ');
   }
+  // Read-only check of each agent's own config for a chat-atlas entry; registration itself always goes through the CLI.
+  async function mcpStatus() {
+    const c = vscode.workspace.getConfiguration('chatAtlas');
+    const claudeDir = c.get('claudeHome') || process.env.CLAUDE_CONFIG_DIR;
+    const read = file => fs.readFile(file, 'utf8').catch(() => '');
+    const claude = await read(claudeDir ? path.join(claudeDir, '.claude.json') : path.join(os.homedir(), '.claude.json'));
+    let claudeOn = false;
+    try { claudeOn = !!JSON.parse(claude || '{}').mcpServers?.['chat-atlas']; } catch { /* Unreadable config counts as not connected. */ }
+    return { claude: claudeOn, codex: /^\[mcp_servers\.("?)chat-atlas\1\]/m.test(await read(path.join(settings().codexHome, 'config.toml'))) };
+  }
+  async function sendFeatures() {
+    const c = vscode.workspace.getConfiguration('chatAtlas');
+    post({ type: 'features', features: { mcp: vscode.env.remoteName ? null : await mcpStatus(), highlightActiveFiles: c.get('highlightActiveFiles', false), checkBehindMain: c.get('checkBehindMain', true),
+      notifications: c.get('notifications', 'questions'), claudeTerminal: c.get('claudeTileAction') === 'terminal' } });
+  }
+  const featureSettings = { highlightActiveFiles: [true, false], checkBehindMain: [true, false], notifications: ['off', 'questions', 'all'], claudeTileAction: ['chatWindow', 'terminal'] };
+  // Snapshots reach megabytes; VS Code loads globalState at every start, so they live in a file. The old key is read once and cleared on the next save.
+  const snapshotFile = path.join(context.globalStorageUri.fsPath, 'engineering-snapshots.json');
+  let snapshotWrites = Promise.resolve();
+  const snapshotStore = {
+    get(key) {
+      try { return JSON.parse(require('node:fs').readFileSync(snapshotFile, 'utf8')); }
+      catch { return context.globalState.get(key); }
+    },
+    update(key, value) {
+      snapshotWrites = snapshotWrites.catch(() => {}).then(async () => {
+        await fs.mkdir(path.dirname(snapshotFile), { recursive: true });
+        await fs.writeFile(snapshotFile + '.tmp', JSON.stringify(value));
+        await fs.rename(snapshotFile + '.tmp', snapshotFile);
+        if (context.globalState.get(key) !== undefined) await context.globalState.update(key, undefined);
+      });
+      return snapshotWrites;
+    }
+  };
   const engineering = createEngineering({
-    storage: context.globalState, catalog, post, local: !vscode.env.remoteName,
+    storage: snapshotStore, catalog, post, local: !vscode.env.remoteName,
     compiler() {
       const file = compilerFile();
       if (file) return require(file);
@@ -432,12 +490,18 @@ function activate(context) {
         if (['pearl', 'dark'].includes(m.legacyTheme) && config.inspect('theme')?.globalValue === undefined) {
           await config.update('theme', m.legacyTheme, vscode.ConfigurationTarget.Global);
         }
-        sendTheme(); boardReady = true; sentSearch.clear(); publish(); presentFolder(); presentProject(); await refresh(); return; }
+        sendTheme(); void sendFeatures(); boardReady = true; sentSearch.clear(); publish(); presentFolder(); presentProject(); await refresh(); return; }
       if (m.type === 'refresh') { await refresh(); return; }
       if (m.type === 'registerMcp') {
-        const text = await registerMcp().catch(error => error.message);
+        const text = await registerMcp(m.connect !== false).catch(error => error.message);
         post({ type: 'mcpRegistered', text });
+        await sendFeatures();
         return;
+      }
+      if (m.type === 'setFeature') {
+        if (!Object.hasOwn(featureSettings, m.key) || !featureSettings[m.key].includes(m.value)) return;
+        await vscode.workspace.getConfiguration('chatAtlas').update(m.key, m.value, vscode.ConfigurationTarget.Global);
+        await sendFeatures(); return;
       }
       if (m.type === 'settings') { await openSettings(); return; }
       if (m.type === 'feedback') {
@@ -465,9 +529,7 @@ function activate(context) {
         const keys = value => Array.isArray(value) ? [...new Set(value.filter(key => typeof key === 'string' && key.length <= 4096).slice(0, 20000))] : [];
         const sidebarWidth = typeof p.sidebarWidth === 'number' && Number.isFinite(p.sidebarWidth) ? Math.round(Math.max(180, Math.min(520, p.sidebarWidth))) : null;
         sidebarPreferences = { projectSort: p.projectSort === 'manual' ? 'manual' : 'alphabetical', projectOrder: keys(p.projectOrder), hiddenProjects: keys(p.hiddenProjects), sidebarWidth, showSubfolders: p.showSubfolders === true };
-        const snapshot = structuredClone(sidebarPreferences);
-        writeQueue = writeQueue.then(() => context.globalState.update('sidebarPreferences', snapshot));
-        await writeQueue; return;
+        await persist('sidebarPreferences', structuredClone(sidebarPreferences)); return;
       }
       if (m.type === 'addTopic') {
         const name = typeof m.name === 'string' ? m.name.trim().slice(0, 50) : '';
@@ -495,9 +557,7 @@ function activate(context) {
         }
         sidebarPreferences = { ...sidebarPreferences, projectOrder: remapProjectKeys(sidebarPreferences.projectOrder, m.projectKey, key), hiddenProjects: remapProjectKeys(sidebarPreferences.hiddenProjects, m.projectKey, key) };
         await save();
-        const snapshot = structuredClone(sidebarPreferences);
-        writeQueue = writeQueue.then(() => context.globalState.update('sidebarPreferences', snapshot));
-        await writeQueue;
+        await persist('sidebarPreferences', structuredClone(sidebarPreferences));
         subfolders = await scanSubfolders(locatedSessions());
         publish(); post({ type: 'projectFolderLinked', previousKey: m.projectKey, key }); return;
       }
@@ -689,6 +749,7 @@ function activate(context) {
     if (e.affectsConfiguration('chatAtlas.theme')) sendTheme();
     if (e.affectsConfiguration('chatAtlas.highlightActiveFiles')) updateHighlight();
     if (e.affectsConfiguration('chatAtlas.modelPricing')) publish();
+    if (['highlightActiveFiles', 'checkBehindMain', 'notifications', 'claudeTileAction', 'claudeHome', 'codexHome'].some(key => e.affectsConfiguration(`chatAtlas.${key}`))) void sendFeatures();
   }));
   if (highlight()) updateHighlight();
   context.subscriptions.push(vscode.window.registerUriHandler({

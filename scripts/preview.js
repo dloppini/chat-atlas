@@ -17,8 +17,14 @@ function demoGitDashboard(dashboard, focusRef) {
   return dashboard;
 }
 window.atlasMessages=[];
+const demoFeatures={mcp:{claude:true,codex:false},highlightActiveFiles:false,checkBehindMain:true,notifications:'questions',claudeTerminal:false};
 window.atlasPreview={getState:()=>JSON.parse(localStorage.getItem('atlasDemoUi')||'null'),setState:s=>localStorage.setItem('atlasDemoUi',JSON.stringify(s)),postMessage:m=>{
   window.atlasMessages.push(m);
+  if(m.type==='ready'||m.type==='setFeature'||m.type==='registerMcp'){
+    if(m.type==='setFeature')demoFeatures[m.key==='claudeTileAction'?'claudeTerminal':m.key]=m.key==='claudeTileAction'?m.value==='terminal':m.value;
+    if(m.type==='registerMcp'){demoFeatures.mcp={claude:m.connect!==false,codex:m.connect!==false};window.postMessage({type:'mcpRegistered',text:'Demo preview: no agent configuration was changed.'});}
+    setTimeout(()=>window.postMessage({type:'features',features:demoFeatures}),20);
+  }
   if(m.type==='handoffFiles')window.postMessage({type:m.type,key:m.key,requestId:m.requestId,files:['media/board.js']});
   if(m.type==='handoff')window.postMessage({type:'handoffStarted',key:m.key,requestId:m.requestId});
   if(m.type==='passages')window.postMessage({type:'notice',text:'In VS Code, choose a matching passage to open the surrounding exchange.'});

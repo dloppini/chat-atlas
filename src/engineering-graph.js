@@ -16,6 +16,7 @@ const maxEdges = 18000;
 const maxBytes = 24 * 1024 * 1024;
 const maxFileBytes = 4 * 1024 * 1024;
 const testFile = { test: file => /(?:^|\/)(?:tests?|__tests__|spec|testthat)\/|[._-](?:spec|test)s?\.\w+$|(?:^|\/)test[_-][^/]+$/i.test(file) || /[a-z\d](?:Tests?|Spec)\.\w+$|(?:^|\/)test[A-Z]\w*\.m$/.test(file) };
+const tooling = /(?:^|\/)(?:scripts?|bin|tools)\/|(?:^|\/)[^/]*\.config\.[cm]?[jt]s$/i;
 const moduleName = file => file.includes('/') ? file.split('/')[0] : '(root)';
 const folderOf = file => file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : '(root)';
 const normalize = file => file.split(path.sep).join('/');
@@ -99,6 +100,7 @@ async function indexFiles(repo, ts, signal) {
     metrics[from] = { loc: lines(content), complexity: measured.complexity, churn: churn[from] || 0 };
     functions.push(...measured.functions);
     const imports = ts.preProcessFile(content, true, /\.[cm]?jsx?$/i.test(file)).importedFiles;
+    const names = importNames(ts, parsed);
     const opts = compilerOptions(file);
     for (const item of imports) {
       if (references++ >= maxEdges) { capped = true; break; }
@@ -110,7 +112,8 @@ async function indexFiles(repo, ts, signal) {
         continue;
       }
       const location = parsed.getLineAndCharacterOfPosition(item.pos);
-      edges.push({ from, to: normalize(path.relative(root, resolved)), line: location.line + 1, column: location.character + 1 });
+      const taken = names.get(location.line + 1 + '\0' + name);
+      edges.push({ from, to: normalize(path.relative(root, resolved)), line: location.line + 1, column: location.character + 1, ...(taken?.length && { names: taken }) });
     }
     if (capped) break;
   }
@@ -160,8 +163,37 @@ async function indexFiles(repo, ts, signal) {
 
 const lines = content => content.split('\n').filter(line => line.trim()).length;
 
-// Cyclomatic-style decision points for the file and for each function body.
-function measure(ts, sf, file) {
+// What each import takes from its module, keyed by line and specifier; '*' marks use of the whole module (namespace, default require).
+function importNames(ts, sf) {
+  const found = new Map();
+  const add = (literal, names) => {
+    const key = sf.getLineAndCharacterOfPosition(literal.getStart(sf)).line + 1 + '\0' + literal.text;
+    found.set(key, [...new Set([...(found.get(key) || []), ...names])].slice(0, 12));
+  };
+  const named = elements => elements.map(item => item.dotDotDotToken ? '*' : (item.propertyName || item.name).getText(sf).replace(/^['"]|['"]$/g, ''));
+  const visit = node => {
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+      const clause = ts.isImportDeclaration(node) ? node.importClause : node;
+      const bindings = ts.isImportDeclaration(node) ? clause?.namedBindings : node.exportClause;
+      const names = clause?.name ? ['default'] : [];
+      if (bindings && (ts.isNamedImports(bindings) || ts.isNamedExports(bindings))) names.push(...named(bindings.elements));
+      else if (bindings || (ts.isExportDeclaration(node) && !node.exportClause)) names.push('*');
+      add(node.moduleSpecifier, names);
+    } else if (ts.isExternalModuleReference(node) && ts.isStringLiteral(node.expression)) add(node.expression, ['*']);
+    else if (ts.isCallExpression(node) && node.arguments.length === 1 && ts.isStringLiteralLike(node.arguments[0])
+      && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) {
+      const parent = node.parent;
+      add(node.arguments[0], ts.isVariableDeclaration(parent) && ts.isObjectBindingPattern(parent.name) ? named(parent.name.elements)
+        : ts.isPropertyAccessExpression(parent) && parent.expression === node ? [parent.name.text] : ['*']);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return found;
+}
+
+// Cyclomatic-style decision points for the file and for each function body; `all` keeps every function, not only the complex or long ones.
+function measure(ts, sf, file, all = false) {
   const K = ts.SyntaxKind;
   const branching = new Set([K.IfStatement, K.ConditionalExpression, K.ForStatement, K.ForInStatement, K.ForOfStatement, K.WhileStatement, K.DoStatement, K.CaseClause, K.CatchClause]);
   const logical = new Set([K.AmpersandAmpersandToken, K.BarBarToken, K.QuestionQuestionToken]);
@@ -190,7 +222,7 @@ function measure(ts, sf, file) {
     }
   };
   visit(sf);
-  return { complexity, functions: functions.filter(item => item.complexity >= 10 || item.lines >= 60) };
+  return { complexity, functions: all ? functions : functions.filter(item => item.complexity >= 10 || item.lines >= 60) };
 }
 
 // Files named by package.json main/bin/exports/scripts are entry points, not orphans.
@@ -301,7 +333,7 @@ const objectiveC = /^\s*(?:#\s*(?:import|include)|@(?:interface|implementation|i
 const languageOf = (file, content) => /\.m$/i.test(file) && objectiveC.test(content) ? lexicon[0] : lexicon.find(lang => lang.pattern.test(file));
 
 // Lexical scan: imports, decision points and function bodies; no compiler or interpreter runs.
-function scanSource(file, content) {
+function scanSource(file, content, all = false) {
   const lang = languageOf(file, content);
   const code = content.replace(lang.noise, blank);
   const rows = code.split('\n');
@@ -377,7 +409,7 @@ function scanSource(file, content) {
     }
   }
   return { language: lang.name, loc: lines(content), complexity: 1 + count(code, lang.branch), imports, entry: !!lang.entry?.(file, code, content), selfTested: !!lang.selfTested?.test(code),
-    functions: functions.filter(item => item.complexity >= 10 || item.lines >= 60) };
+    functions: all ? functions : functions.filter(item => item.complexity >= 10 || item.lines >= 60) };
 }
 
 const sharedDepth = (a, b) => { const x = a.split('/'), y = b.split('/'); let depth = 0; while (depth < x.length && x[depth] === y[depth]) depth++; return depth; };
@@ -470,7 +502,6 @@ function analyze(nodes, edges, metrics, functions, entries, compiled) {
     for (const next of [...(outgoing.get(file) || []), ...companions(file)]) if (!covered.has(next)) { covered.add(next); queue.push(next); }
   }
   const production = sources.filter(file => !testFile.test(file));
-  const tooling = /(?:^|\/)(?:scripts?|bin|tools)\/|(?:^|\/)[^/]*\.config\.[cm]?[jt]s$/i;
   // Only languages whose every use is a resolvable reference can have orphans. C/C++ implementation files are compiled and linked, never included,
   // so only headers can; JVM, C#, Go, Ruby or PHP code is also reached by package, autoload or framework wiring the scan cannot see.
   const orphanable = file => scriptSource.test(file) || (!!lexicon.find(lang => lang.pattern.test(file))?.orphans && !/\.(?:c|cc|cpp|cxx|mm)$/i.test(file));
@@ -604,4 +635,4 @@ function queryGraph(graph, { query, target, depth, module, offset }) {
     affected: [...new Set([...seen].map(moduleName))], cycle, unresolved: graph.unresolved[selected] || [],
     capped: capped || dependencies.length > 30 || direct.length > 30 };
 }
-module.exports = { analyze, architectureMap, containedFile, excluded, indexFiles, queryGraph, resolveImport, scanSource };
+module.exports = { analyze, architectureMap, containedFile, excluded, folderOf, indexFiles, measure, queryGraph, resolveImport, scanSource, scriptSource, source, testFile, tooling };

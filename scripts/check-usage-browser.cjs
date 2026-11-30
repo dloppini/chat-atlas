@@ -15,8 +15,11 @@ async page => {
       const metrics=await page.evaluate(()=>({overflow:document.documentElement.scrollWidth>innerWidth,boardHidden:document.getElementById('board').hidden,
         headings:[...document.querySelectorAll('#usage-content h2')].map(h=>h.textContent),status:document.getElementById('usage-status').textContent}));
       if(metrics.overflow)throw Error(`Overflow ${theme} ${width}`);
+      const live=await page.evaluate(()=>{const c=document.querySelector('.usage-live-chart'),r=c.getBoundingClientRect(),bars=[...c.querySelectorAll('.usage-live-bars')].map(b=>b.getBoundingClientRect());
+        return {cols:c.querySelectorAll('.tokens .usage-live-bars>span').length,filled:c.querySelectorAll('.usage-live-bars i').length,inside:r.right<=innerWidth,aligned:Math.abs(bars[0].left-bars[1].left)<1&&Math.abs(bars[0].right-bars[1].right)<1,label:c.getAttribute('aria-label')};});
+      if(live.cols!==48||!live.filled||!live.inside||!live.aligned||!/tokens/.test(live.label))throw Error('Live chart '+JSON.stringify(live));
       if(!metrics.boardHidden)throw Error('Board still visible under Usage');
-      if(JSON.stringify(metrics.headings)!==JSON.stringify(['Codex plan','By day','By model','By project','Largest conversations']))throw Error('Usage sections: '+metrics.headings.join(','));
+      if(JSON.stringify(metrics.headings)!==JSON.stringify(['Last 12 hours','Codex plan','By day','By model','By project','Largest conversations']))throw Error('Usage sections: '+metrics.headings.join(','));
       results.push({theme,width,...metrics});
     }
   }

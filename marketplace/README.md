@@ -8,9 +8,45 @@ Requires Visual Studio Code 1.96 or newer and local history from either supporte
 
 ## Engineering
 
-Select a local Git project, open **Engineering**, and choose **Refresh analysis**. **Overview** shows the last observed branch, commit and working-tree counts. **Architecture** lists indexed files and resolved JS/TS imports, with links to source evidence. **Impact** traces dependents and copies a project-scoped Markdown brief. **Changes** opens the Git inspector, where **Analyze impact** starts from the current diff file.
+Select a local Git project, open **Engineering**, and choose **Refresh analysis**. **Overview** shows the last observed branch, commit and working-tree counts. **Architecture** lists indexed files and resolved imports, with links to source evidence. Select a file to see what it is for, which files use it and for which functions, what it offers to other files, and where to start reading; **Copy explain prompt** asks your coding agent to explain it. **Impact** traces dependents and copies a project-scoped Markdown brief. **Changes** opens the Git inspector, where **Analyze impact** starts from the current diff file.
 
 Analysis uses local Git and the TypeScript compiler shipped with compatible desktop VS Code builds. Snapshots remain on the machine. Each project has **Clear snapshot**. Removed files, runtime relationships and unresolved imports can leave gaps in an impact report.
+
+### Connect agents (MCP)
+
+Claude Code and Codex can query the same evidence through Chat Atlas's MCP server, and use it to find code with fewer tokens than searching and reading whole files. Choose **Connect agents** in Engineering, then start a new agent session. Node.js must be on PATH, and only local VS Code windows are supported.
+
+Agents tend to keep using their built-in search unless told otherwise. **Connect agents** therefore also adds a short navigation section to your global agent instructions: `CLAUDE.md` in your Claude folder and `AGENTS.md` in your Codex folder. The section sits between `<!-- chat-atlas:start -->` and `<!-- chat-atlas:end -->` markers. Chat Atlas only appends this section to the end of the file and never rewrites what is already there. If the markers are already present, connecting again leaves the file untouched, so you can edit the section freely. Delete the marked block to remove it.
+
+The server runs on your machine. VS Code itself does not host it. Chat Atlas writes a small launcher file to its VS Code storage folder and registers it with each agent's own command-line tool (`claude mcp add` and `codex mcp add`). From then on, the agent starts the server as a child process at the beginning of each session. They exchange JSON-RPC messages over stdin and stdout. No port is opened and no network request is made.
+
+```
+ VS Code ─ Chat Atlas extension
+   │ 1. writes launcher      globalStorage/…/mcp-server.js
+   │ 2. Connect agents  ──►  claude mcp add / codex mcp add
+   ▼                         (user-scope agent config)
+ Claude Code / Codex
+   │ 3. new session: spawns  node mcp-server.js
+   │◄──── stdin/stdout, JSON-RPC ────►┐
+   ▼                                  │
+ tools/call                    Chat Atlas MCP server
+  • locate, find_symbol,         │ 4. reads local Git + source files
+    outline                      │    symbol index, import graph,
+  • quality_report, file_impact, │    complexity, hotspots
+    architecture                 ▼
+                              Your repository, read-only
+```
+
+| Tool | Answers |
+| --- | --- |
+| `locate` | Text search with each hit grouped under its enclosing function, component or handler and that function's line range |
+| `find_symbol` | Where a function, component, class, type or constant is defined, with its line range |
+| `outline` | A file's functions, components, types and handlers with line ranges, so the agent reads only the part it needs |
+| `quality_report` | Hotspots, complex functions, import cycles, folder coupling, orphan files, source not reached from tests |
+| `file_impact` | Imports, direct and transitive importers, candidate tests and affected folders for one file |
+| `architecture` | Dependency map of a folder's children, with lines, complexity, churn and layers |
+
+All tools are static and read-only. `locate`, `find_symbol` and `outline` read the current files on disk, so their answers stay right after the agent edits code. The symbol index is built inside the MCP server process when an agent session starts, so the board itself does no extra work. Runtime loading such as HTML, config and dynamic imports is not seen, so files the server reports as orphaned or untested may still be in use.
 
 ## Working across folders
 
@@ -53,7 +89,7 @@ Cross-project Claude tabs require verified Windows Claude Code bundles 2.1.323 a
 
 ## Local data
 
-The extension reads local conversation transcripts and selected repository history and file differences, and saves organization preferences in Visual Studio Code's extension state. It does not change provider transcripts, read provider authentication files, make network requests, or collect telemetry. It requires no API key.
+The extension reads local conversation transcripts and selected repository history and file differences, and saves organization preferences in Visual Studio Code's extension state. It does not change provider transcripts, read provider authentication files, or collect telemetry. Its only network activity is an optional `git fetch` of each linked project's remote, at most every 10 minutes, to report when your branch is behind main; turn off **Chat Atlas: Check Behind Main** to stop it. It requires no API key.
 
 Local history paths are configurable in **Settings > Chat Atlas**. Conversation previews are sampled for display; search indexes user and assistant messages throughout indexed transcripts. Remote hosts, archived sessions, and cloud-only history are not indexed automatically. Reopening a conversation requires an installed and signed-in provider extension or command-line tool; provider routing may change with provider updates. Claude create/resume routing was verified with local native fixture histories; authenticated model turns were not tested.
 

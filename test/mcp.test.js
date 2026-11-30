@@ -40,7 +40,7 @@ test('MCP server answers quality, impact and architecture questions over stdio',
   const init = await call('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
   assert.equal(init.result.protocolVersion, '2025-06-18');
   child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
-  assert.deepEqual((await call('tools/list')).result.tools.map(item => item.name), ['quality_report', 'file_impact', 'architecture']);
+  assert.deepEqual((await call('tools/list')).result.tools.map(item => item.name), ['quality_report', 'file_impact', 'architecture', 'locate', 'find_symbol', 'outline']);
 
   const quality = await tool('quality_report', {});
   assert.equal(quality.cached, false);
@@ -58,4 +58,43 @@ test('MCP server answers quality, impact and architecture questions over stdio',
   assert.equal(map.nodes.find(node => node.id === 'core.py').layer, 0);
   assert.match(await tool('architecture', { folder: 'missing' }), /no indexed files/);
   assert.equal((await call('nope')).error.code, -32601);
+
+  // Navigation tools answer in compact text and read the disk, not the snapshot.
+  const text = async (name, args) => (await call('tools/call', { name, arguments: args })).result.content[0].text;
+  assert.equal(await text('find_symbol', { name: 'run' }), 'core.py:1-2 def run(x):');
+  assert.equal(await text('outline', { file: 'core.py' }), 'core.py: 3 lines, 1 symbols\n1-2 def run(x):');
+  assert.equal(await text('locate', { pattern: 'RETURN' }), 'core.py (1)\n  1-2 function run: lines 2 | return x');
+  await fs.writeFile(path.join(root, 'core.py'), '\n\ndef run(x):\n    return x\n');
+  assert.equal(await text('find_symbol', { name: 'run' }), 'core.py:3-4 def run(x):');
+  assert.match(await text('locate', { pattern: 'import', glob: 'tests/**' }), /^tests\/test_core\.py \(1\)\n  top level: lines 1/);
+  assert.match(await text('outline', { file: '../outside.py' }), /not a readable text file/);
+});
+
+test('TypeScript symbols include components, hooks and handlers with line ranges', { skip: !process.env.ATLAS_TEST_TYPESCRIPT && 'Set ATLAS_TEST_TYPESCRIPT to VS Code’s bundled typescript.js.' }, () => {
+  const ts = require(process.env.ATLAS_TEST_TYPESCRIPT);
+  const { tsSymbols, globTest } = require('../src/symbols');
+  const symbols = tsSymbols(ts, 'a.tsx', [
+    'export interface Props { id: string }',
+    'export default function Card({ id }: Props) {',
+    '  const onSave = useCallback(async () => {',
+    '    await save(id)',
+    '  }, [id])',
+    '  const count = 3',
+    '  useEffect(() => {',
+    '    onSave()',
+    '  }, [])',
+    '  return <div onClick={() => onSave()} />',
+    '}',
+    'class Store { load() { return 1 } }'
+  ].join('\n'));
+  assert.deepEqual(symbols.map(s => [s.kind, s.name, s.line, s.end, s.depth, s.parent]), [
+    ['interface', 'Props', 1, 1, 0, undefined],
+    ['function', 'Card', 2, 11, 0, undefined],
+    ['const', 'onSave', 3, 5, 1, 'Card'],
+    ['callback', 'useEffect callback', 7, 9, 1, 'Card'],
+    ['class', 'Store', 12, 12, 0, undefined],
+    ['method', 'load', 12, 12, 1, 'Store']
+  ]);
+  assert.ok(globTest('app/**/*.tsx')('app/a/b/c.tsx') && globTest('app/**/*.tsx')('app/c.tsx') && !globTest('app/**/*.tsx')('lib/c.tsx'));
+  assert.ok(globTest('*.{css,ts}')('app/x.css') && !globTest('*.css')('app/x.cssx'));
 });

@@ -310,7 +310,11 @@ async function readBehindMain(cwd, fetch) {
     const remotes = (await run(root, ['remote'])).split(/\r?\n/).filter(Boolean);
     const remote = remotes.includes('origin') ? 'origin' : remotes[0];
     if (!remote) return null;
-    if (fetch && !operations.has(root)) await run(root, ['fetch', '--quiet', '--no-tags', '--', remote], 60000).catch(() => {});
+    // Holds the repository lock so a Pull or Push started meanwhile is refused cleanly instead of racing on remote refs.
+    if (fetch && !operations.has(root)) {
+      operations.add(root);
+      try { await run(root, ['fetch', '--quiet', '--no-tags', '--', remote], 60000).catch(() => {}); } finally { operations.delete(root); }
+    }
     let base = (await run(root, ['symbolic-ref', '--quiet', '--short', `refs/remotes/${remote}/HEAD`]).catch(() => '')).trim();
     for (const name of base ? [] : ['main', 'master']) {
       if (await run(root, ['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${name}`]).then(() => true, () => false)) { base = `${remote}/${name}`; break; }

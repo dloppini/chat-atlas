@@ -11,7 +11,13 @@ async page => {
     const atlas = window.atlasPreview;
     const post = atlas.postMessage;
     const graph = { files: 2, modules: 1, edges: 1, engine: 'fixture', sourceFiles: 2, unresolved: 0 };
-    const edge = { from: 'src/app.test.ts', to: 'src/shared.ts', line: 1, distance: 1 };
+    const edge = { from: 'src/app.test.ts', to: 'src/shared.ts', line: 1, distance: 1, names: ['formatLabel', 'shared'] };
+    const brief = { purpose: 'Shared helpers that format labels and prices for every screen.', role: 'Shared code', usedBy: { files: 1, folders: ['src'] },
+      exports: [{ name: 'formatLabel', line: 4, doc: 'Formats a label for display, truncating long names.', users: [edge.from] }, { name: 'legacyPrice', line: 40, doc: '', users: [] }],
+      exportTotal: 2, wholeModule: [], namesKnown: true, functions: 5, shortcuts: 1,
+      reading: [{ name: 'formatLabel', line: 4, doc: 'Formats a label for display, truncating long names.', complexity: 12, exported: true, uses: [{ name: 'pad', line: 30 }, { name: 'truncate', line: 36 }] },
+        { name: 'pad', line: 30, doc: '', complexity: 2, exported: false, uses: [] }],
+      watch: [{ name: 'formatLabel', line: 4, lines: 24, complexity: 12 }], commits: [{ hash: 'abc0123', subject: 'Example fixture commit', when: '2 days ago' }] };
     atlas.postMessage = m => {
       if (m.type === 'engineeringRead' || m.type === 'engineeringRefresh') {
         const isAtlas = m.projectKey.toLowerCase().includes('chat atlas');
@@ -24,12 +30,12 @@ async page => {
         const files = ['src/app.test.ts', 'src/shared.ts'].filter(file => file.includes(m.query));
         window.postMessage({ type: 'engineeringGraph', projectKey: m.projectKey, requestId: m.requestId,
           graph: { files, modules: ['src'], total: files.length, selected: ['src/app.test.ts', 'src/shared.ts'].includes(m.target) ? m.target : '', direct: [edge], dependencies: [],
-            dependents: [edge], tests: [edge.from], affected: ['src'], unresolved: [] } });
+            dependents: [edge], tests: [edge.from], affected: ['src'], unresolved: [], metrics: { loc: 60, complexity: 14, churn: 2 }, brief } });
       } else post(m);
     };
   });
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.getByRole('button', { name: 'Chat Atlas, 1 conversations', exact: true }).click();
+  await page.locator('#projects .project-entry').filter({ hasText: 'Chat Atlas' }).first().locator('button.nav').click();
   await page.getByRole('button', { name: 'Engineering', exact: true }).click();
   await page.getByRole('heading', { name: 'Repository' }).waitFor();
   await page.getByRole('button', { name: 'Architecture', exact: true }).click();
@@ -42,7 +48,7 @@ async page => {
       await page.setViewportSize({ width, height: 900 });
       for (const view of ['Overview', 'Architecture', 'Impact']) {
         await page.getByRole('button', { name: view, exact: true }).click();
-        const heading = { Overview: 'Repository', Architecture: 'Selected file', Impact: 'Candidate tests' }[view];
+        const heading = { Overview: 'Repository', Architecture: 'Where to start reading', Impact: 'Candidate tests' }[view];
         await page.getByRole('heading', { name: heading, exact: true }).waitFor();
         const metrics = await page.evaluate(() => {
           const bounds = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
@@ -74,7 +80,7 @@ async page => {
   await page.getByText('Never analyzed', { exact: true }).waitFor();
   await page.evaluate(() => window.postMessage({ type: 'engineeringState', projectKey: 'path:c:/code/chat atlas', state: 'Stale' }));
   if (await page.getByRole('heading', { name: 'Candidate tests' }).count()) throw Error('Previous project content leaked');
-  await page.getByRole('button', { name: 'Chat Atlas, 1 conversations', exact: true }).click();
+  await page.locator('#projects .project-entry').filter({ hasText: 'Chat Atlas' }).first().locator('button.nav').click();
   await page.getByRole('heading', { name: 'Candidate tests' }).waitFor();
   await page.keyboard.press('Control+g');
   if (await page.locator('#conversation-switch:focus').getAttribute('aria-pressed') !== 'true') throw Error('Ctrl+G did not return to Chats');

@@ -52,7 +52,7 @@
         <button id="usage-switch" class="icon-button" type="button" aria-pressed="false" aria-controls="usage-panel" aria-label="Usage" title="Usage: tokens, models and estimated cost"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M7 16V9M12 16V5M17 16v-4"/></svg></button>
         <button id="new-chat" class="quiet" type="button" hidden>New chat</button>
         <div class="header-utilities">
-          <button id="settings" class="icon-button" type="button" aria-label="Settings" title="Open Chat Atlas settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h7m5 0h4M4 17h2m5 0h9"/><circle cx="13.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/></svg></button>
+          <button id="settings" class="icon-button" type="button" aria-label="Features and settings" title="Features and settings" popovertarget="features-menu" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h7m5 0h4M4 17h2m5 0h9"/><circle cx="13.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/></svg></button>
           <button id="feedback" class="icon-button" type="button" aria-label="Report a bug or request a feature" title="Report a bug or request a feature"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 4-1-2m7 2 1-2M9 7V6a3 3 0 0 1 6 0v1M4 9l3 2m-3 5h3m-2 5 3-3m12-9-3 2m3 5h-3m2 5-3-3M12 8v13"/><rect x="7" y="7" width="10" height="14" rx="5"/></svg></button>
           <button id="refresh" class="icon-button" type="button" aria-label="Refresh" title="Refresh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v5h-5M4 19v-5h5"/><path d="M5.4 9a7 7 0 0 1 11.9-3L20 9M4 15l2.7 3A7 7 0 0 0 18.6 15"/></svg></button>
         </div>
@@ -117,6 +117,10 @@
     <footer><span id="visible-count"></span></footer>
   </main>
   <aside id="detail" class="detail" aria-label="Conversation details" hidden></aside>
+</div>
+<div id="features-menu" class="features-menu" popover aria-labelledby="features-title">
+  <div class="features-head"><h2 id="features-title">Features</h2><button id="all-settings" class="quiet" type="button">All settings…</button></div>
+  <ul id="feature-list" class="feature-list"></ul>
 </div>
 <dialog id="project-drawer" aria-label="Projects"></dialog>
 <dialog id="pickup-dialog" aria-labelledby="pickup-title">

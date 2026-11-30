@@ -192,15 +192,20 @@ async function* transcriptRecords(file) {
 function pathKey(file) {
   return process.platform === 'win32' ? path.normalize(file).toLowerCase() : path.normalize(file);
 }
+const USAGE_SLOT = 15 * 60000;
 function addUsage(index, model, timestamp, tokens) {
-  const key = `${usageDay(dateMs(timestamp, Date.now()))}|${model || ''}`;
-  const entry = (index.usage ||= new Map()).get(key) || { day: key.slice(0, 10), model: model || '', input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
-  for (const field of ['input', 'cacheRead', 'cacheWrite', 'output']) entry[field] += Math.max(0, Number(tokens[field]) || 0);
-  index.usage.set(key, entry);
+  const ms = dateMs(timestamp, Date.now()), at = Math.floor(ms / USAGE_SLOT) * USAGE_SLOT;
+  // Days feed the history tables; 15-minute slots feed the live 12-hour chart.
+  for (const [map, key, base] of [[index.usage ||= new Map(), `${usageDay(ms)}|${model || ''}`, { day: usageDay(ms) }], [index.slots ||= new Map(), `${at}|${model || ''}`, { at }]]) {
+    const entry = map.get(key) || { ...base, model: model || '', input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+    for (const field of ['input', 'cacheRead', 'cacheWrite', 'output']) entry[field] += Math.max(0, Number(tokens[field]) || 0);
+    map.set(key, entry);
+  }
 }
 // Leaves the index untouched so an incrementally extended index can be summarized again.
 function usageSummary(index) {
-  const totals = { usage: new Map([...(index.usage || [])].map(([key, entry]) => [key, { ...entry }])) };
+  const copy = map => new Map([...(map || [])].map(([key, entry]) => [key, { ...entry }]));
+  const totals = { usage: copy(index.usage), slots: copy(index.slots) };
   let model = index.model;
   for (const { model: claudeModel, timestamp, usage: u } of index.claudeUsage?.values() || []) {
     model = claudeModel || model;
@@ -209,7 +214,9 @@ function usageSummary(index) {
   const days = [...totals.usage.values()].filter(entry => entry.input + entry.cacheRead + entry.cacheWrite + entry.output > 0);
   const c = index.costState;
   const reported = c ? { reportedCost: c.totalCostUSD, linesAdded: c.totalLinesAdded || 0, linesRemoved: c.totalLinesRemoved || 0 } : {};
-  return days.length || index.limits || c ? { days, model: model || '', ...reported, ...(index.limits ? { limits: index.limits } : {}) } : undefined;
+  // Only the last day of slots travels to the board; older activity is covered by days.
+  const since = Date.now() - 86400000, recent = [...totals.slots.values()].filter(entry => entry.at >= since && entry.input + entry.cacheRead + entry.cacheWrite + entry.output > 0);
+  return days.length || index.limits || c ? { days, ...(recent.length ? { recent } : {}), model: model || '', ...reported, ...(index.limits ? { limits: index.limits } : {}) } : undefined;
 }
 // Indexes the complete lines between index.offset and size, then advances offset past them,
 // so a growing transcript is read once overall instead of in full on every append.
@@ -367,8 +374,11 @@ function parseSession(provider, file, records, stat, titleEntry) {
   const aiTitle = [...records].reverse().find(r => r.type === 'ai-title')?.aiTitle;
   const title = conversationTitle(titleEntry?.thread_name) || conversationTitle(customTitle) || conversationTitle(aiTitle) || conversationTitle(summary) || first.slice(0, 100) || 'Untitled conversation';
   const createdAt = dateMs(meta?.timestamp || records.find(r => r.timestamp)?.timestamp, stat.birthtimeMs || stat.mtimeMs);
-  return { key: `${provider}:${id}`, id, provider, title, cwd, ...(handoffFrom && UUID.test(handoffFrom.split(':')[1]) ? { handoffFrom } : {}), project: projectName(cwd), ...(projectDraft ? { starterProjectKey: originalProjectKey({ cwd: folder }) } : {}), subfolderHint: subfolderHint(records, cwd), ...turnActivity(provider, records, stat.mtimeMs), lastWriteAt: stat.mtimeMs, createdAt,
-    updatedAt: Math.max(stat.mtimeMs, dateMs(titleEntry?.updated_at)), preview: (messages.at(-1)?.text || '').slice(0, 700),
+  const activity = turnActivity(provider, records, stat.mtimeMs);
+  // Last activity is the newest message or agent step, not the file time: opening, resuming or renaming a chat also writes to it.
+  const updatedAt = Math.max(activity.activeTurnAt, Math.min(dateMs(messages.at(-1)?.timestamp), stat.mtimeMs)) || stat.mtimeMs;
+  return { key: `${provider}:${id}`, id, provider, title, cwd, ...(handoffFrom && UUID.test(handoffFrom.split(':')[1]) ? { handoffFrom } : {}), project: projectName(cwd), ...(projectDraft ? { starterProjectKey: originalProjectKey({ cwd: folder }) } : {}), subfolderHint: subfolderHint(records, cwd), ...activity, lastWriteAt: stat.mtimeMs, createdAt,
+    updatedAt, preview: (messages.at(-1)?.text || '').slice(0, 700),
     fileEvidence: history.files, searchText: [...history.parts].join('\n'), usage: usageSummary(history), messages: messages.slice(-12), file, sampled: stat.size > 384 * 1024 };
 }
 async function sample(file, size) {
@@ -490,7 +500,6 @@ class SessionIndex {
               if (session) {
                 const s = { ...session }, title = titles.get(s.id);
                 s.title = conversationTitle(title?.thread_name) || s.title;
-                if (title?.updated_at) s.updatedAt = Math.max(s.updatedAt, dateMs(title.updated_at));
                 sessions.push(s); count++;
               }
             } catch { failed++; }

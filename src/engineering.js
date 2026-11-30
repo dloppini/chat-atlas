@@ -4,6 +4,7 @@ const { watch } = require('node:fs');
 const path = require('node:path');
 const { readEngineeringGit, readOnlyGit } = require('./git');
 const { containedFile, excluded, indexFiles, queryGraph } = require('./engineering-graph');
+const { fileBrief } = require('./file-brief');
 
 const storageKey = 'engineeringSnapshots.v1';
 const requestTypes = new Set(['engineeringRead', 'engineeringRefresh', 'engineeringCancel', 'engineeringClear', 'engineeringQuery', 'engineeringOpen', 'engineeringCopy']);
@@ -20,6 +21,16 @@ function createEngineering({ storage, catalog, post, local, compiler, openFile, 
     if (!disposed) post({ type, projectKey, ...data });
   };
   const persist = () => storage.update(storageKey, [...cache].slice(-12));
+  // Search and paging re-send the selected file; one cached brief per snapshot keeps them from re-reading it.
+  let briefCache = { id: '', value: null };
+  async function briefOf(key, snapshot, rel) {
+    const id = JSON.stringify([key, snapshot.time, rel]);
+    if (briefCache.id !== id) {
+      const value = await fileBrief({ root: await fs.realpath(snapshot.repo.root), rel, graph: snapshot.graph, ts: compiler?.() }).catch(() => null);
+      briefCache = { id, value };
+    }
+    return briefCache.value;
+  }
   const keyFor = (projectKey, cwd) => JSON.stringify([projectKey, cwd]);
   function stopWatching(key) {
     for (const watcher of watchers.get(key) || []) watcher.close();
@@ -91,7 +102,17 @@ function createEngineering({ storage, catalog, post, local, compiler, openFile, 
       const previous = cache.get(key);
       const overview = ({ graph, ...snapshot }) => ({ ...snapshot, graph: graph && { ...graph.summary, engine: graph.engine, insights: graph.insights } });
       if (type === 'engineeringQuery') {
-        reply({ graph: previous?.graph ? queryGraph(previous.graph, message) : null });
+        const graph = previous?.graph ? queryGraph(previous.graph, message) : null;
+        if (graph?.selected && previous.graph.metrics?.[graph.selected]) graph.brief = await briefOf(key, previous, graph.selected);
+        reply({ graph });
+        return true;
+      }
+      if (type === 'engineeringCopy' && message.brief === 'explain') {
+        const graph = previous?.graph;
+        if (!graph?.nodes.includes(message.target)) throw new Error('Select a file from this project’s indexed snapshot.');
+        const result = queryGraph(graph, message);
+        await copy(explainBrief(project, previous, result, await briefOf(key, previous, result.selected)));
+        publish('notice', projectKey, { text: 'Explain prompt copied. Paste it into a chat.' });
         return true;
       }
       if (type === 'engineeringCopy' && message.brief === 'quality') {
@@ -218,6 +239,28 @@ function qualityBrief(project, snapshot, insights) {
     '', `## Files without static importers (${insights.orphans.total})`, ...list(insights.orphans.files.slice(0, 20), file => file),
     '', `## Source not reached from tests (${insights.untested.total})`, ...list(insights.untested.files.slice(0, 20), file => file),
     '', '## Coverage', 'Static evidence only: complexity counts branches, test reach follows imports, and runtime loading (HTML, config, dynamic import) is not seen.'
+  ].join('\n');
+}
+
+// A prompt for a coding agent to explain one file, seeded with the static evidence the Architecture view shows.
+function explainBrief(project, snapshot, result, brief) {
+  const names = edge => edge.names ? ` (${edge.names.map(name => name === '*' ? 'whole module' : name).join(', ')})` : '';
+  const file = result.selected;
+  return [
+    `# Explain ${file}`, '', `Project: ${project.name}`, `Repository: ${snapshot.repo?.root || snapshot.cwd}`,
+    `Branch / HEAD: ${snapshot.repo?.branch || 'unborn'} / ${snapshot.repo?.head || 'unborn'}`, '',
+    '## Request', `Explain ${file} in plain language for someone new to this codebase: what it is for, how its main parts fit together, and where to start reading.`,
+    'Read the file before answering. Treat the evidence below as a starting point and correct it where the code disagrees.', '',
+    '## Evidence',
+    ...(brief?.purpose ? [`Top comment: ${brief.purpose}`] : []),
+    ...(brief ? [`Role: ${brief.role}${brief.usedBy.files ? `, used by ${brief.usedBy.files} files in ${brief.usedBy.folders.join(', ')}` : ''}`] : []),
+    ...result.dependencies.map(edge => `- Imports ${edge.to}${names(edge)}`),
+    ...result.direct.map(edge => `- Imported by ${edge.from}:${edge.line}${names(edge)}`),
+    ...(brief?.exports || []).map(item => `- Offers ${item.name} (line ${item.line})${item.users.length ? ', used by ' + item.users.join(', ') : ''}${item.doc ? ': ' + item.doc : ''}`),
+    ...(brief?.reading.length ? ['', '## Suggested reading order', ...brief.reading.map((step, index) => `${index + 1}. ${step.name} (line ${step.line})${step.uses.length ? ', uses ' + step.uses.map(use => use.name).join(', ') : ''}${step.doc ? ': ' + step.doc : ''}`)] : []),
+    ...(brief?.watch.length ? ['', '## Complex functions', ...brief.watch.map(item => `- ${item.name} (line ${item.line}): ${item.lines} lines, complexity ${item.complexity}`)] : []),
+    ...(brief?.commits.length ? ['', '## Recent commits', ...brief.commits.map(item => `- ${item.hash} ${item.subject} (${item.when})`)] : []),
+    '', '## Coverage', 'Static evidence only: names come from import statements, the reading order from which functions mention which, and runtime wiring is not seen.'
   ].join('\n');
 }
 

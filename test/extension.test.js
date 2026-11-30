@@ -77,6 +77,7 @@ async function extensionHarness(t, stored = {}, sessions = []) {
     require: name => {
       if (name === 'vscode') return vscode;
       if (name === './engineering') return require('../src/engineering');
+      if (name === './mcp') return require('../src/mcp');
       if (name === './codex-chat') return require('../src/codex-chat');
       if (name === 'node:child_process') return { execFile: (file, args, options, callback) => {
         agentCalls.push({ file, args, env: options.env });
@@ -95,16 +96,17 @@ async function extensionHarness(t, stored = {}, sessions = []) {
     }
   }, { filename: 'extension.js' });
   const extensionPath = path.resolve(__dirname, '..');
+  let failedWrites = 0;
   const api = module.exports.activate({
     extensionPath, extensionUri: uri(extensionPath), globalStorageUri: uri(path.join(root, "storage")), subscriptions,
-    globalState: { get: (key, fallback) => storage[key] || fallback, update: async (key, value) => { storage[key] = structuredClone(value); } }
+    globalState: { get: (key, fallback) => storage[key] || fallback, update: async (key, value) => { if (failedWrites > 0) { failedWrites--; throw new Error('Storage is locked.'); } storage[key] = structuredClone(value); } }
   });
   await commands.get('chatAtlas.open')();
   await api.refresh();
   return { agentCalls, missAgent: value => { missingAgent = value; }, root, folder, file, messages, errors, pickerCalls, openedFolders, chats, storage, api, intervals, timeouts, watchers, subscriptions,
     vscode, commands, uriHandler, tileAction: value => { tileAction = value; }, send: m => receive(m), pick: value => { selectedFolder = value; }, input: value => { inputValue = value; }, latest: () => messages.findLast(m => m.type === 'data'),
     setSessions: value => { sessions = value; }, setActivity: value => { activityResult = value; }, scanCount: () => scanCount, trust: () => { vscode.workspace.isTrusted = true; },
-    feedbackPickers, infoMessages, chooseFeedback: value => { feedbackChoice = value; }, failBrowser: () => { browserResult = false; } };
+    failWrite: () => { failedWrites++; }, feedbackPickers, infoMessages, chooseFeedback: value => { feedbackChoice = value; }, failBrowser: () => { browserResult = false; } };
 }
 
 test('New chat shortcut is offered once, can be changed and opens the dialog from the board', async t => {
@@ -496,7 +498,13 @@ test('Explorer resumes the matching historical chat and passage search selects t
 test('Connect agents registers the MCP launcher through each installed agent CLI', async t => {
   const h = await extensionHarness(t);
   const launcher = path.join(h.root, 'storage', 'mcp-server.js');
+  await fs.mkdir(path.join(h.root, 'claude'), { recursive: true });
+  await fs.writeFile(path.join(h.root, 'claude', 'CLAUDE.md'), '# My rules\nKeep this.');
   await h.send({ type: 'registerMcp' });
+  const claudeRules = await fs.readFile(path.join(h.root, 'claude', 'CLAUDE.md'), 'utf8');
+  assert.match(claudeRules, /^# My rules\nKeep this\.\n\n<!-- chat-atlas:start -->\n## Chat Atlas code navigation[\s\S]*use them to find code before Grep[\s\S]*<!-- chat-atlas:end -->\n$/);
+  assert.match(await fs.readFile(path.join(h.root, 'codex', 'AGENTS.md'), 'utf8'), /^<!-- chat-atlas:start -->[\s\S]*<!-- chat-atlas:end -->\n$/);
+  assert.match(h.messages.findLast(m => m.type === 'mcpRegistered').text, /Navigation guidance is in .*CLAUDE\.md and .*AGENTS\.md/);
   assert.match(await fs.readFile(launcher, 'utf8'), /require(.*mcp.js.*).serve()/);
   assert.deepEqual(h.agentCalls.map(call => [call.file, ...call.args]), [
     ['node', '--version'],
@@ -508,11 +516,33 @@ test('Connect agents registers the MCP launcher through each installed agent CLI
   assert.match(h.messages.findLast(m => m.type === 'mcpRegistered').text, /registered with Claude Code and Codex/);
   h.agentCalls.length = 0;
   h.missAgent('codex');
+  const edited = claudeRules.replace('## Chat Atlas code navigation', '## Chat Atlas code navigation (my wording)') + 'Later rule.\n';
+  await fs.writeFile(path.join(h.root, 'claude', 'CLAUDE.md'), edited);
   await h.send({ type: 'registerMcp' });
   assert.match(h.messages.findLast(m => m.type === 'mcpRegistered').text, /registered with Claude Code. Start/);
+  assert.equal(await fs.readFile(path.join(h.root, 'claude', 'CLAUDE.md'), 'utf8'), edited, 'Registering again never rewrites the file, even an edited block');
   h.missAgent('node');
   await h.send({ type: 'registerMcp' });
   assert.match(h.messages.findLast(m => m.type === 'mcpRegistered').text, /Install Node.js/);
+});
+
+test('Features list reports MCP registration, disconnects through the agent CLIs and writes only known settings', async t => {
+  const h = await extensionHarness(t);
+  await fs.mkdir(path.join(h.root, 'claude'), { recursive: true }); await fs.mkdir(path.join(h.root, 'codex'), { recursive: true });
+  await fs.writeFile(path.join(h.root, 'claude', '.claude.json'), JSON.stringify({ mcpServers: { 'chat-atlas': { command: 'node' } } }));
+  await fs.writeFile(path.join(h.root, 'codex', 'config.toml'), 'model = "x"\n[mcp_servers.chat-atlas]\ncommand = "node"\n');
+  await h.send({ type: 'registerMcp', connect: false });
+  assert.deepEqual(h.agentCalls.map(call => [call.file, ...call.args]), [['node', '--version'], ['claude', 'mcp', 'remove', '--scope', 'user', 'chat-atlas'], ['codex', 'mcp', 'remove', 'chat-atlas']]);
+  assert.match(h.messages.findLast(m => m.type === 'mcpRegistered').text, /removed from Claude Code and Codex/);
+  assert.deepEqual(h.messages.findLast(m => m.type === 'features').features.mcp, { claude: true, codex: true }, 'Status is read from each agent config file');
+  const updates = [], get = h.vscode.workspace.getConfiguration;
+  h.vscode.ConfigurationTarget = { Global: 1 };
+  h.vscode.workspace.getConfiguration = () => ({ ...get(), update: async (key, value) => updates.push([key, value]) });
+  await h.send({ type: 'setFeature', key: 'checkBehindMain', value: false });
+  await h.send({ type: 'setFeature', key: 'notifications', value: 'all' });
+  await h.send({ type: 'setFeature', key: 'notifications', value: 'loud' });
+  await h.send({ type: 'setFeature', key: 'codexHome', value: 'C:/elsewhere' });
+  assert.deepEqual(updates, [['checkBehindMain', false], ['notifications', 'all']]);
 });
 
 test('Attention notifications fire once per transition after the baseline publish and open the chat', async t => {
@@ -544,4 +574,23 @@ test('Board updates send each chat\'s search text only when it changed or the bo
   const before = h.messages.length;
   await h.send({ type: 'ready' });
   assert.equal(h.messages.slice(before).find(m => m.type === 'data').sessions[0].searchText, 'needle and more');
+});
+
+test('A failed board save does not block later saves', async t => {
+  const h = await extensionHarness(t);
+  h.failWrite();
+  await h.send({ type: 'addTopic', name: 'Lost' });
+  await h.send({ type: 'addTopic', name: 'Kept' });
+  assert.ok(h.storage.boardState.topics.some(topic => topic.name === 'Kept'));
+});
+
+test('Engineering snapshots live in a storage file, not in VS Code global state', async t => {
+  const legacy = [[JSON.stringify(['old', '/old']), { cwd: '/old', time: 1 }]];
+  const h = await extensionHarness(t, { 'engineeringSnapshots.v1': legacy });
+  await h.send({ type: 'createProject', name: 'Analyzed', folder: h.folder });
+  const projectKey = h.latest().projectCatalog.find(p => p.name === 'Analyzed').key;
+  await h.send({ type: 'engineeringClear', projectKey, requestId: 1 });
+  const file = path.join(h.root, 'storage', 'engineering-snapshots.json');
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), legacy, 'The legacy value moves to the file');
+  assert.equal(h.storage['engineeringSnapshots.v1'], undefined, 'and leaves global state');
 });

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.61 - 30 November 2026
+
+- Understand a file in **Architecture**: its top comment, role, users, tests, recent commits and most complex functions; the functions each import takes; each export with the files that use it; and where to start reading. Choose **Refresh analysis** once to record import names.
+- **Copy explain prompt** copies a prompt that asks Claude Code or Codex to explain the selected file.
+- Turn features on and off from the settings button: agent tools (MCP), active-file highlights, behind-main alerts, chat notifications, Claude in a terminal and sidebar subfolders.
+- See tokens and estimated cost per 15 minutes for the last 12 hours in **Usage**.
+- Agents can call `locate`, `find_symbol` and `outline` to find code with fewer tokens. **Connect agents** also adds a short, removable navigation section to your global `CLAUDE.md` and `AGENTS.md`.
+- Start VS Code faster: Engineering snapshots are stored in a file instead of extension state.
+- A Pull or Push started during the background behind-main check is refused cleanly instead of racing it, and one failed save no longer blocks later ones.
+- Opening, resuming or renaming a chat no longer marks it active: last activity comes from its newest message or agent step.
+
 ## 0.1.60 - 28 November 2026
 
 - Keep your computer responsive: when a Git check times out or is canceled, Chat Atlas now ends the real `git.exe` on Windows, not only its launcher, so slow repositories no longer pile up background Git processes. A project inside a very large repository, such as one accidentally created in your home folder, is skipped by the sidebar Git check for 30 minutes after a timeout, and the Git view no longer watches a repository at your home folder or a drive root.

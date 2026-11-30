@@ -225,3 +225,43 @@ test('MATLAB, JVM, Go, Rust and other languages yield references, branches, func
   assert.deepEqual(insights.orphans.files, ['lab/unused.m']);
   assert.deepEqual(insights.untested.files.sort(), ['lab/run.m', 'lab/unused.m', 'src/main/java/com/acme/Util.java']);
 });
+
+test('File brief explains purpose, what each import takes, exports with their users and a reading order', { skip: !compilerPath && 'Set ATLAS_TEST_TYPESCRIPT to VS Code’s bundled typescript.js.' }, async t => {
+  const { fileBrief } = require('../src/file-brief');
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'atlas-brief-')));
+  t.after(() => fs.rm(root, { recursive:true, force:true }));
+  execFileSync('git', ['init'], { cwd:root, stdio:'pipe' });
+  const samples = {
+    'lib.js': "'use strict';\n// Formats prices for the checkout.\nconst { round } = require('./math');\n\n// Formats one amount with its currency.\nfunction format(amount) { return helper(round(amount)); }\nfunction helper(value) { return '$' + value; }\nfunction unused() {}\nmodule.exports = { format, unused };\n",
+    'math.js': 'exports.round = n => Math.round(n);\n',
+    'app.js': "const { format } = require('./lib');\nconsole.log(format(2));\n",
+    'whole.js': "const lib = require('./lib');\n"
+  };
+  for (const [file, source] of Object.entries(samples)) await fs.writeFile(path.join(root, file), source);
+  const ts = require(compilerPath);
+  const graph = await indexFiles({root}, ts, new AbortController().signal);
+  const into = file => graph.edges.filter(edge => edge.to === file).map(edge => [edge.from, edge.names]);
+  assert.deepEqual(into('lib.js').sort(), [['app.js', ['format']], ['whole.js', ['*']]]);
+  assert.deepEqual(into('math.js'), [['lib.js', ['round']]]);
+  const brief = await fileBrief({ root, rel:'lib.js', graph, ts });
+  assert.equal(brief.purpose, 'Formats prices for the checkout.');
+  assert.equal(brief.role, 'Shared code');
+  assert.deepEqual(brief.exports.map(item => [item.name, item.users]), [['format', ['app.js']], ['unused', []]]);
+  assert.equal(brief.exports[0].doc, 'Formats one amount with its currency.');
+  assert.deepEqual(brief.wholeModule, ['whole.js']);
+  assert.deepEqual(brief.reading.map(step => step.name), ['format', 'helper', 'unused']);
+  assert.deepEqual(brief.reading[0].uses.map(use => use.name), ['helper']);
+});
+
+test('File brief reads other languages without the compiler', async t => {
+  const { fileBrief } = require('../src/file-brief');
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'atlas-brief-')));
+  t.after(() => fs.rm(root, { recursive:true, force:true }));
+  execFileSync('git', ['init'], { cwd:root, stdio:'pipe' });
+  await fs.writeFile(path.join(root, 'tool.py'), '# Copyright 2026 Example\n\n"""Command-line entry for the importer."""\nimport os\n\ndef main():\n    load()\n\n# Reads the input file.\ndef load():\n    pass\n\nif __name__ == "__main__":\n    main()\n');
+  const brief = await fileBrief({ root, rel:'tool.py', graph:{ edges:[] } });
+  assert.equal(brief.purpose, 'Command-line entry for the importer.');
+  assert.equal(brief.exports, null);
+  assert.deepEqual(brief.reading.map(step => [step.name, step.doc]), [['main', ''], ['load', 'Reads the input file.']]);
+  assert.equal(await fileBrief({ root, rel:'../outside.py', graph:{ edges:[] } }), null);
+});
