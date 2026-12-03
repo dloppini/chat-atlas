@@ -752,7 +752,19 @@ body[data-theme=system]:is(.vscode-high-contrast,.vscode-high-contrast-light) .g
 .features-head{display:flex;align-items:center;gap:8px;padding:8px 8px 10px}
 .features-head h2{font-size:13px;font-weight:600;margin:0;flex:1}
 .features-head .quiet{font-size:11px;min-height:28px;padding:4px 10px}
+.features-head .segments{margin-right:auto}
 .feature-list{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.feature-list.skills{max-height:min(640px,calc(100vh - 150px));overflow-y:auto;overscroll-behavior:contain;scrollbar-color:var(--line) transparent}
+.skill-group{display:flex;align-items:baseline;gap:8px;padding:12px 10px 4px;font-size:11px;color:var(--muted)}
+.skill-group:first-child{padding-top:2px}
+.skill-group h3{flex:1;margin:0;font-size:11px;font-weight:600;color:var(--text)}
+.skill-row{flex-wrap:wrap;min-height:40px;padding-block:4px}
+.skill-row .feature-name{flex:1;min-width:0}
+.skill-help{flex:0 0 100%;margin:0;padding:2px 4px 6px 0;font-size:11px;line-height:1.55;color:var(--muted);max-width:70ch}
+.skill-row.on .skill-help{color:color-mix(in srgb,var(--text) 78%,transparent)}
+.skill-mode{margin-left:8px;font-size:10px;font-weight:500;color:var(--muted)}
+.skill-credit{display:block;margin-top:4px;font-size:10px}
+.skill-empty{padding:14px 10px;font-size:12px;color:var(--muted)}
 .feature-row{position:relative;display:flex;align-items:center;gap:6px;min-height:48px;padding:6px 8px 6px 10px;border-radius:var(--r-control)}
 .feature-row.on{background:color-mix(in srgb,var(--vscode-charts-green,#3fa66e) 18%,transparent)}
 .feature-text{flex:1;min-width:0;display:grid;gap:2px}
@@ -769,7 +781,7 @@ body[data-theme=system]:is(.vscode-high-contrast,.vscode-high-contrast-light) .g
 .feature-switch[aria-checked=true],.feature-switch[aria-checked=true]:hover:not(:disabled){background:var(--vscode-charts-green,#3fa66e)}
 .feature-knob{position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgb(0 0 0/.3);transition:transform .15s ease-out}
 .feature-switch[aria-checked=true] .feature-knob{transform:translateX(16px)}
-.feature-switch:disabled{cursor:progress}
+.feature-switch:is(:disabled,[aria-disabled=true]){cursor:progress}
 .feature-choice{flex:none;max-width:150px;font-size:11px;min-height:28px;padding:4px 6px}
 body[data-theme=system]:is(.vscode-high-contrast,.vscode-high-contrast-light) .feature-row.on{outline:1px solid var(--line)}
 @media(pointer:coarse){.feature-help{width:44px;height:44px}.feature-switch{width:44px;height:26px;border-radius:13px}.feature-knob{width:20px;height:20px}.feature-switch[aria-checked=true] .feature-knob{transform:translateX(18px)}.feature-choice,.features-head .quiet{min-height:44px}}
@@ -791,3 +803,58 @@ body[data-theme=system]:is(.vscode-high-contrast,.vscode-high-contrast-light) .f
 @media(pointer:coarse){.git-file-check{width:40px;left:calc(var(--depth,0) * 14px)}.git-files .git-file-row.checkable>button[data-diff-file]{padding-left:calc(44px + var(--depth,0) * 14px)}.git-file-check input{width:18px;height:18px}.git-position .git-operation-actions button,.git-operation-status>button{min-height:44px}}
 @media(pointer:fine){.project-chat .nav{min-height:26px;padding-block:4px}}
 .project-chat:has(+ .project-entry){margin-bottom:6px}
+.project-chat .run-indicator{margin-left:6px;flex-shrink:0}
+.git-split{display:grid;place-items:center;height:10px;flex-shrink:0;cursor:row-resize;touch-action:none}
+.git-split::after{content:'';width:36px;height:4px;border-radius:2px;background:var(--hairline)}
+.git-split:hover::after,.git-split:focus-visible::after,.git-resizing-rows .git-split::after{background:var(--accent)}
+.git-split:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:6px}
+.git-split+.git-inspector{margin-top:0}
+.git-hide-history .git-split[data-key=tree],.git-auto-fit .git-split[data-key=diff]{display:none}
+.git-auto-fit.git-tree-sized .git-history-scroll{height:var(--git-tree-height,300px);max-height:none}
+.git-resizing-rows,.git-resizing-rows *{cursor:row-resize!important;user-select:none!important}
+.git-docked #git-dashboard{grid-template-columns:minmax(0,min(var(--git-dock-width,520px),70%)) minmax(0,1fr)}
+.git-docked .git-history{position:relative}
+.git-history>.git-width-handle{left:auto;right:-13px}
+.git-docked.git-hide-history .git-history>.git-width-handle{display:none}
+@container board-space (max-width:760px){.git-history>.git-width-handle{display:none}}
+@media(pointer:coarse){.git-split{height:24px}}
+
+/* Changelog biscuit: an orange lava rim flowing around a quiet pill. */
+.rail-bottom .local-label{flex:1;min-width:0}
+.rail-bottom .local-dot{flex-shrink:0}
+.changelog-biscuit{--lava:linear-gradient(115deg,#c2260a,#ff5e14,#ffb03a,#ffd36b,#ff7a1a,#e0360c,#c2260a);padding:3px 10px;min-height:24px;border:1.5px solid transparent;border-radius:999px;background:linear-gradient(var(--panel),var(--panel)) padding-box,var(--lava) border-box;background-size:100% 100%,300% 100%;color:var(--text);font-size:11px;font-weight:600;white-space:nowrap;box-shadow:0 0 10px rgb(255 94 20/.22);animation:lava-flow 7s linear infinite}
+.changelog-biscuit:hover{background:linear-gradient(var(--hover),var(--hover)) padding-box,var(--lava) border-box;background-size:100% 100%,300% 100%;box-shadow:0 0 14px rgb(255 94 20/.4)}
+@keyframes lava-flow{to{background-position:0 0,300% 0}}
+@media(prefers-reduced-motion:reduce){.changelog-biscuit{animation:none}}
+body[data-theme=system]:is(.vscode-high-contrast,.vscode-high-contrast-light) .changelog-biscuit{background:transparent;border-color:var(--line);box-shadow:none;animation:none}
+@media(pointer:coarse){.changelog-biscuit{min-height:44px;padding-inline:14px}}
+#changelog-dialog{width:min(520px,calc(100vw - 24px));max-height:85dvh;overflow:auto}
+#changelog-list section+section{margin-top:18px;padding-top:16px;border-top:1px solid var(--hairline)}
+#changelog-list h3{margin:0;display:flex;align-items:baseline;gap:8px;font-size:14px}
+#changelog-list h3 small{font-size:11px;font-weight:400;color:var(--muted)}
+#changelog-list ul{margin:8px 0 0;padding-left:18px;line-height:1.5}
+#changelog-list li+li{margin-top:4px}
+#changelog-list code{font-family:var(--vscode-editor-font-family,monospace);font-size:.92em;padding:0 3px;border-radius:4px;background:var(--fill)}
+/* Docked at the side: the panel leaves the conversations column and becomes a full-height column of its own. */
+.git-dock-side main{display:block;min-height:0;padding-bottom:15px}
+.git-dock-side #git-dashboard{order:0;position:sticky;top:0;bottom:auto;flex:none;width:var(--git-side-width,520px);height:100vh;max-height:none;margin:0;padding:10px 14px 12px;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;container:board-space/inline-size;border-top:0;border-left:1px solid var(--hairline);box-shadow:none;background:var(--panel);backdrop-filter:none}
+.git-dock-side #git-dashboard>*{flex-shrink:0}
+.git-dock-side #git-dashboard>.git-inspector{flex:1 0 auto;min-height:420px}
+.git-docked.git-dock-side .git-history .git-history-scroll{flex:none;height:var(--git-tree-height,300px);max-height:none}
+.git-docked.git-dock-side .git-diff-layout{flex:1;height:auto;min-height:300px}
+.git-dock-side .git-repo-heading{flex-wrap:wrap}
+.git-dock-side .git-repo-heading .git-position{flex:1 1 100%;min-width:0}
+.git-side-resizer{position:sticky;top:0;flex:none;z-index:4;width:10px;height:100vh;margin:0 -5px;display:grid;place-items:center;cursor:col-resize;touch-action:none}
+.git-side-resizer::after{content:'';width:4px;height:36px;border-radius:2px;background:var(--hairline)}
+.git-side-resizer[hidden]{display:none}
+.git-side-resizer:hover::after,.git-side-resizer:focus-visible::after,.git-resizing .git-side-resizer::after{background:var(--accent)}
+.git-side-resizer:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:6px}
+@media(pointer:coarse){.git-side-resizer{width:20px;margin:0 -10px}}
+@media(max-width:1100px){.git-side-resizer{display:none}}
+.git-dock-side .git-file-heading{flex-wrap:wrap}
+.git-dock-side .git-file-heading h4{flex:1 1 100%;min-width:0}
+@container board-space (max-width:640px){
+  .git-dock-side .git-commit,.git-dock-side .git-commit-header{grid-template-columns:minmax(120px,1fr) var(--git-hash-width,62px)}
+  .git-dock-side .git-commit-rows{min-width:calc(150px + var(--git-hash-width,62px))}
+  .git-dock-side .git-commit>.git-author,.git-dock-side .git-commit>time,.git-dock-side .git-commit-header>:nth-child(n+3){display:none}
+}

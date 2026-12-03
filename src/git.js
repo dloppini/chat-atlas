@@ -79,9 +79,9 @@ function azureRepositoryUrl(remote) {
 async function readGitDashboard(cwd, focusRef = '') {
   const root = (await run(cwd, ['rev-parse', '--show-toplevel'])).trim();
   // Each Git spawn costs ~100 ms on Windows, so independent reads share one parallel round.
-  const [branch, branches, status, refs, head, remoteList, trackingCount, version, gitDir] = await Promise.all([
+  const logArgs = revisions => ['log', ...revisions, '--topo-order', '-100', '--format=%H%x00%P%x00%s%x00%an%x00%aI%x00%D'];
+  const [branch, status, refs, head, remoteList, trackingCount, version, gitDir, allLog] = await Promise.all([
     run(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => 'Detached HEAD'),
-    run(root, ['branch', '--all', '--no-color']),
     run(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all']),
     run(root, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(upstream:short)%00%(upstream:remotename)%00%(upstream:remoteref)', 'refs/heads', 'refs/remotes']),
     run(root, ['rev-parse', '--verify', 'HEAD']).then(s => s.trim()).catch(() => ''),
@@ -89,7 +89,10 @@ async function readGitDashboard(cwd, focusRef = '') {
     run(root, ['remote', '-v']),
     run(root, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}']).then(s => s.trim().split(/\s+/).map(Number)).catch(() => null),
     indexVersion(root),
-    run(root, ['rev-parse', '--absolute-git-dir']).then(s => s.trim())
+    run(root, ['rev-parse', '--absolute-git-dir']).then(s => s.trim()),
+    // The history walk is the slowest read, so the usual all-branches view starts it with the others instead of in a second round.
+    // It fails only without any commit on HEAD; the second round then retries from the listed refs.
+    focusRef === '' ? run(root, logArgs(['--all', 'HEAD'])).catch(() => null) : null
   ]);
   // A merge, rebase or cherry-pick that stopped part-way; the view offers Continue and Abort for it.
   const inProgress = name => require('node:fs').existsSync(require('node:path').join(gitDir, name));
@@ -113,16 +116,15 @@ async function readGitDashboard(cwd, focusRef = '') {
   const revisions = focusRef ? [focusRef] : ['--all', ...(branch.trim() === 'Detached HEAD' ? ['HEAD'] : [])];
   const changes = parseGitChanges(status);
   const hasHistory = refs.trim() || branch.trim() === 'Detached HEAD';
-  const [comparison, graph, log] = await Promise.all([
+  const [comparison, log] = await Promise.all([
     head && focusRef ? run(root, ['rev-list', '--left-right', '--count', `HEAD...${focusRef}`]).then(s => s.trim().split(/\s+/).map(Number)) : null,
-    hasHistory ? run(root, ['log', ...revisions, '--graph', '--topo-order', '--max-count=100', '--no-color', '--decorate=short', '--format=%h %s (%an, %ar)%d']) : '',
-    hasHistory ? run(root, ['log', ...revisions, '--topo-order', '-100', '--format=%H%x00%P%x00%s%x00%an%x00%aI%x00%D']) : ''
+    allLog ?? (hasHistory ? run(root, logArgs(revisions)) : '')
   ]);
   const commits = log.trimEnd().split('\n').filter(Boolean).map(line => {
     const [hash, parents, subject, author, date, refs] = line.split('\0');
     return { hash, parents: parents.split(' ').filter(Boolean), subject, author, date, refs };
   });
-  return { head, operation, remotes, azureRemotes, indexVersion: version, upstream, tracking, comparison, root, branch: branch.trim(), branches: branches.trimEnd(), changes, graph, commits, branchRefs, focusRef };
+  return { head, operation, remotes, azureRemotes, indexVersion: version, upstream, tracking, comparison, root, branch: branch.trim(), changes, commits, branchRefs, focusRef };
 }
 function parseGitChanges(status) {
   const changes = [], entries = status.split('\0');

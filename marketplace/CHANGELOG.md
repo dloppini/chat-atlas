@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.63 - 3 December 2026
+
+- **Agent skills** in **Features**: switch 48 tested skills on or off for Claude Code and Codex, each with a question mark explaining what it changes and what it costs. Switching off removes only what Chat Atlas wrote.
+- **Keep at side** docks the Git panel as a resizable column on the right; every separator in the Git view can be dragged, moved with the arrow keys, or reset with a double-click.
+- **Ctrl+G** switches between a project's conversations and its Git view.
+- Sort projects by **Latest** activity.
+- Git opens much faster: a repository you have already viewed appears immediately and refreshes behind it.
+
 ## 0.1.62 - 3 December 2026
 
 - Pull works in more situations: local changes no longer block it, a Pull or Push started during the background fetch waits instead of being refused, and diverged branches are merged (or rebased when `pull.rebase` says so).
@@ -8,8 +16,10 @@
 - Fetch, Pull and Push that you start may open your Git sign-in window when a token has expired.
 - **Pull** and **Push** show pending commit counts and highlight the next step; an unpublished branch shows **Publish**. Fetch prunes deleted remote branches.
 - Commit faster: **Commit all** when nothing is staged, **Commit & push** in one step, Ctrl+Enter from the message box, staging checkboxes, and double-click to stage or unstage.
-- Each project in the sidebar lists its four most recently active chats. The Subfolders view is removed.
+- Each project in the sidebar lists its four most recently active chats; select one to open it. Running chats show a spinner. The Subfolders view is removed.
 - `.html` and `.md` files open rendered by default, including files opened from a chat, a link or search results. Turn it off with **Open HTML and Markdown rendered** in **Features**, or run **Chat Atlas: Open Rendered** for one file. Local links load in the same tab.
+- Open cross-project Claude tabs with Claude Code 2.1.334.
+- **What’s new** at the bottom of the project sidebar opens the changes from the last five versions.
 
 ## 0.1.61 - 30 November 2026
 

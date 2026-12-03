@@ -11,7 +11,9 @@ async page => {
   if (!await page.getByRole('checkbox',{name:'Staged: media/board.js',exact:true}).isChecked()) throw Error('Staged file not ticked');
   await page.getByRole('checkbox',{name:'Staged: media/board.js',exact:true}).uncheck(); await page.getByRole('button',{name:'Commit all (3)',exact:true}).waitFor();
   // A paused merge with one conflicted file, and a refused pull that offers Stash and pull.
-  const conflict = resolved => page.evaluate(resolved => { const m = window.atlasMessages.filter(m => m.type === 'gitDashboard').at(-1); const base = {root:'Conflict fixture',branch:'main',head:'a'.repeat(40),commits:[],branchRefs:[],remotes:['origin'],upstream:'origin/main',tracking:[1,1],indexVersion:'demo',operation:'merge'};
+  // The demo host answers each read about 80 ms later, so a fixture is only injected once that reply has landed.
+  const conflict = async resolved => { await page.waitForTimeout(400); await inject(resolved); };
+  const inject = resolved => page.evaluate(resolved => { const m = window.atlasMessages.filter(m => m.type === 'gitDashboard').at(-1); const base = {root:'Conflict fixture',branch:'main',head:'a'.repeat(40),commits:[],branchRefs:[],remotes:['origin'],upstream:'origin/main',tracking:[1,1],indexVersion:'demo',operation:'merge'};
     window.postMessage({type:'gitDashboard',projectKey:m.projectKey,requestId:m.requestId,dashboard:{...base,changes:[{file:'media/board.js',code:resolved?'M ':'UU'},{file:'notes.txt',code:'A '}]}});
     const d = window.atlasMessages.filter(m => m.type === 'gitDiff').at(-1);
     window.postMessage({type:'gitDiff',projectKey:d.projectKey,requestId:d.requestId,diff:{files:['media/board.js','notes.txt'],file:'media/board.js',changes:[{file:'media/board.js',code:resolved?'M ':'UU'},{file:'notes.txt',code:'A '}],patch:'@@ -1,2 +1,6 @@\n context\n+<<<<<<< HEAD\n+mine\n+=======\n+incoming\n+>>>>>>> origin/main',truncated:false}}); }, resolved);

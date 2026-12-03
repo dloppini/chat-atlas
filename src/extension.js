@@ -10,8 +10,9 @@ const { registerRendered } = require('./rendered');
 const { readGitDashboard, readGitDiff, runGitOperation, readOnlyGit, readGitStatusCodes, readCurrentBranch, readBehindMain } = require('./git');
 const { createEngineering } = require('./engineering');
 const { agentGuidance } = require('./mcp');
+const { skills: skillCatalog, skillFile, skillMarker } = require('./skills');
 const crypto = require('node:crypto');
-const { SessionIndex, reconcile, publicSessions, UUID, passages, searchPatterns, lastMatch, fileMatch } = require('./core');
+const { SessionIndex, reconcile, publicSessions, UUID, passages, searchPatterns, lastMatch, fileMatch, changelogReleases } = require('./core');
 const { usageDay, formatTokens } = require('../media/projects');
 const { openNativeSession, openNewProjectChat } = require('./providers');
 const { codexBinary } = require('./codex-chat');
@@ -140,9 +141,55 @@ function activate(context) {
     return { claude: claudeOn, codex: /^\[mcp_servers\.("?)chat-atlas\1\]/m.test(await read(path.join(settings().codexHome, 'config.toml'))) };
   }
   const rendered = registerRendered(vscode, context);
+  // A skill is on when its SKILL.md sits in an agent's own skills folder; the agents load it from there themselves.
+  // Only files carrying the Chat Atlas marker are ever removed, so a skill the user wrote or edited is left alone.
+  // Codex reads personal skills from ~/.agents/skills whatever CODEX_HOME is; its own skills folder is deprecated.
+  const skillFiles = id => [['Claude Code', settings().claudeHome, 'CLAUDE.md', path.join(settings().claudeHome, 'skills')], ['Codex', settings().codexHome, 'AGENTS.md', path.join(os.homedir(), '.agents', 'skills')]]
+    .map(([agent, home, guidance, skillsRoot]) => ({ agent, home, guidance: path.join(home, guidance), file: path.join(skillsRoot, `atlas-${id}`, 'SKILL.md') }));
+  const ownsSkill = file => fs.readFile(file, 'utf8').then(text => text.includes(skillMarker), () => false);
+  // Agents load a skill file only when a task matches its description, which never happens for habits meant for every
+  // task. Those skills also get a short digest in the agent's instructions file, inside a block Chat Atlas owns:
+  // only the text between its own markers is ever replaced or removed.
+  const standingBlock = /\s*<!-- chat-atlas-skills:start -->[\s\S]*?<!-- chat-atlas-skills:end -->\s*/;
+  async function syncStandingSkills() {
+    for (const [index, target] of skillFiles('').entries()) {
+      const lines = [];
+      for (const skill of skillCatalog) if (skill.always && await ownsSkill(skillFiles(skill.id)[index].file)) lines.push(`- ${skill.name}: ${skill.always}`);
+      const text = await fs.readFile(target.guidance, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
+      if (!lines.length && !standingBlock.test(text)) continue;
+      const [before, after = ''] = text.split(standingBlock), kept = before && after ? `${before}\n\n${after}` : before || after;
+      const block = lines.length ? `<!-- chat-atlas-skills:start -->\n## Chat Atlas standing skills\nManaged by Chat Atlas (Features, Agent skills). Switch a skill off there to remove its line; edits here are overwritten.\n${lines.join('\n')}\n<!-- chat-atlas-skills:end -->\n` : '';
+      const next = kept ? `${kept.trimEnd()}\n${block && '\n' + block}` : block;
+      if (next !== text) await fs.writeFile(target.guidance, next);
+    }
+  }
+  async function skillStates() {
+    return Promise.all(skillCatalog.map(async ({ id, category, name, help, credit, always }) => ({ id, category, name, help, credit, always: !!always, on: (await Promise.all(skillFiles(id).map(target => ownsSkill(target.file)))).some(Boolean) })));
+  }
+  async function setSkill(id, on) {
+    const skill = skillCatalog.find(item => item.id === id);
+    if (!skill) return;
+    const done = [];
+    for (const target of skillFiles(id)) {
+      if (!on) {
+        if (!await ownsSkill(target.file)) continue;
+        await fs.rm(target.file);
+        await fs.rmdir(path.dirname(target.file)).catch(() => { /* The user added files beside it; they stay. */ });
+      } else {
+        if (!await fs.stat(target.home).then(stat => stat.isDirectory(), () => false)) continue;
+        if (await fs.readFile(target.file, 'utf8').then(text => !text.includes(skillMarker), () => false)) continue;
+        await fs.mkdir(path.dirname(target.file), { recursive: true });
+        await fs.writeFile(target.file, skillFile(skill));
+      }
+      done.push(target.agent);
+    }
+    if (skill.always) await syncStandingSkills();
+    if (on && !done.length) throw new Error('Install Claude Code or Codex to use skills.');
+    return done;
+  }
   async function sendFeatures() {
     const c = vscode.workspace.getConfiguration('chatAtlas');
-    post({ type: 'features', features: { mcp: vscode.env.remoteName ? null : await mcpStatus(), highlightActiveFiles: c.get('highlightActiveFiles', false), checkBehindMain: c.get('checkBehindMain', true), renderedFiles: rendered.enabled(),
+    post({ type: 'features', features: { skills: vscode.env.remoteName ? null : await skillStates(), mcp: vscode.env.remoteName ? null : await mcpStatus(), highlightActiveFiles: c.get('highlightActiveFiles', false), checkBehindMain: c.get('checkBehindMain', true), renderedFiles: rendered.enabled(),
       notifications: c.get('notifications', 'questions'), claudeTerminal: c.get('claudeTileAction') === 'terminal' } });
   }
   const featureSettings = { highlightActiveFiles: [true, false], checkBehindMain: [true, false], notifications: ['off', 'questions', 'all'], claudeTileAction: ['chatWindow', 'terminal'] };
@@ -498,11 +545,19 @@ function activate(context) {
         }
         sendTheme(); void sendFeatures(); boardReady = true; sentSearch.clear(); publish(); presentFolder(); presentProject(); await refresh(); return; }
       if (m.type === 'refresh') { await refresh(); return; }
+      if (m.type === 'changelog') { post({ type: 'changelog', releases: changelogReleases(await fs.readFile(path.join(context.extensionPath, 'CHANGELOG.md'), 'utf8')) }); return; }
       if (m.type === 'registerMcp') {
         const text = await registerMcp(m.connect !== false).catch(error => error.message);
         post({ type: 'mcpRegistered', text });
         await sendFeatures();
         return;
+      }
+      if (m.type === 'setSkill') {
+        const skill = skillCatalog.find(item => item.id === m.id), on = m.on === true;
+        if (!skill || vscode.env.remoteName) return;
+        const text = await setSkill(m.id, on).then(agents => on ? `${skill.name} is on for ${agents.join(' and ')}. Agents load it when a task calls for it; start a new chat if it does not appear.` : `${skill.name} is off.`, error => `${skill.name} could not be switched: ${error.message}`);
+        post({ type: 'notice', text });
+        await sendFeatures(); return;
       }
       if (m.type === 'setFeature') {
         if (m.key === 'renderedFiles' && typeof m.value === 'boolean') { await rendered.setEnabled(m.value); await sendFeatures(); return; }
@@ -535,7 +590,7 @@ function activate(context) {
         const p = m.preferences || {};
         const keys = value => Array.isArray(value) ? [...new Set(value.filter(key => typeof key === 'string' && key.length <= 4096).slice(0, 20000))] : [];
         const sidebarWidth = typeof p.sidebarWidth === 'number' && Number.isFinite(p.sidebarWidth) ? Math.round(Math.max(180, Math.min(520, p.sidebarWidth))) : null;
-        sidebarPreferences = { projectSort: p.projectSort === 'manual' ? 'manual' : 'alphabetical', projectOrder: keys(p.projectOrder), hiddenProjects: keys(p.hiddenProjects), sidebarWidth, showSubfolders: p.showSubfolders === true };
+        sidebarPreferences = { projectSort: ['manual', 'recent'].includes(p.projectSort) ? p.projectSort : 'alphabetical', projectOrder: keys(p.projectOrder), hiddenProjects: keys(p.hiddenProjects), sidebarWidth, showSubfolders: p.showSubfolders === true };
         await persist('sidebarPreferences', structuredClone(sidebarPreferences)); return;
       }
       if (m.type === 'addTopic') {

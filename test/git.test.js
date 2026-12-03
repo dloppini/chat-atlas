@@ -158,14 +158,14 @@ test('Git dashboard reads unborn repositories, topology, renames and working cha
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
   git('init', '-b', 'main'); git('config', 'user.name', 'Atlas Test'); git('config', 'user.email', 'atlas@example.invalid');
-  assert.equal((await readGitDashboard(root)).graph, '');
+  assert.deepEqual((await readGitDashboard(root)).commits, []);
   await fs.writeFile(path.join(root, 'old.txt'), 'first\n'); git('add', '.'); git('commit', '-m', 'Initial commit');
   git('checkout', '-b', 'feature'); await fs.writeFile(path.join(root, 'feature.txt'), 'feature'); git('add', '.'); git('commit', '-m', 'Feature');
   git('checkout', 'main'); git('merge', '--no-ff', 'feature', '-m', 'Merge feature');
   git('mv', 'old.txt', 'new name.txt'); await fs.writeFile(path.join(root, 'feature.txt'), 'changed'); await fs.writeFile(path.join(root, 'untracked.txt'), 'new');
   const before = git('status', '--porcelain=v1', '-z');
   const result = await readGitDashboard(root);
-  assert.equal(result.branch, 'main'); assert.match(result.branches, /feature/); assert.match(result.graph, /Merge feature/); assert.match(result.graph, /\|/);
+  assert.equal(result.branch, 'main'); assert.ok(result.branchRefs.some(ref => ref.name === 'feature')); assert.equal(result.commits[0].subject, 'Merge feature'); assert.equal(result.commits[0].parents.length, 2);
   assert.deepEqual(result.changes.find(c => c.code === 'R '), { code: 'R ', file: 'new name.txt', original: 'old.txt' });
   assert.ok(result.changes.some(c => c.code === ' M')); assert.ok(result.changes.some(c => c.code === '??'));
   assert.equal(result.commits[0].parents.length, 2);

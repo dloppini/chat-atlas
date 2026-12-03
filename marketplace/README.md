@@ -48,6 +48,10 @@ The server runs on your machine. VS Code itself does not host it. Chat Atlas wri
 
 All tools are static and read-only. `locate`, `find_symbol` and `outline` read the current files on disk, so their answers stay right after the agent edits code. The symbol index is built inside the MCP server process when an agent session starts, so the board itself does no extra work. Runtime loading such as HTML, config and dynamic imports is not seen, so files the server reports as orphaned or untested may still be in use.
 
+### Agent skills
+
+Open **Features** (the sliders icon in the header) and choose **Agent skills** to switch on any of 48 skills for Claude Code and Codex, grouped into Coding, Architecture, Token saving, Agent engineering, UI design, Websites and Content. The question mark beside each one explains what it changes, what it costs and whose public work the ideas come from. A skill that is on is written to `~/.claude/skills` and `~/.agents/skills`, where the agents load it when a task calls for it. The four habits meant for every task (smallest change, verify before done, concise replies, read and search with discipline) also add one line each to a marked block in `CLAUDE.md` and `AGENTS.md`. Switching a skill off removes only files and lines Chat Atlas wrote; a skill file you edited and unmarked is left alone. Only local VS Code windows are supported.
+
 ## Working across folders
 
 - Set **Chat Atlas: Claude Tile Action** to **terminal** to focus an integrated terminal when you select a Claude chat title. Details also lets you explicitly open the chat window or start a hidden terminal.
@@ -85,7 +89,7 @@ Stage or unstage the selected file from its diff toolbar, or use **Stage all / U
 
 For Azure DevOps Services repositories, **Create PR** opens the Azure PR creation form with the source branch selected. Push the branch first, then choose the target, title, description and reviewers in your authenticated browser and submit there. Azure HTTPS and SSH remotes are supported; choose the **PR remote** when more than one remote is configured. Self-hosted Azure DevOps Server is not detected.
 
-Cross-project Claude tabs require verified Windows Claude Code bundles 2.1.323 and 2.1.325 through 2.1.330, and 2.1.332. Atlas opens these tabs beside the board and reuses the side group. A temporary directory bridge leaves installed Claude files and project settings unchanged. Unknown builds are rejected pending compatibility validation. Native tab restoration after a VS Code restart is not covered; retrieve saved chats through Atlas.
+Cross-project Claude tabs require verified Windows Claude Code bundles 2.1.323 and 2.1.325 through 2.1.330, 2.1.332 and 2.1.334. Atlas opens these tabs beside the board and reuses the side group. A temporary directory bridge leaves installed Claude files and project settings unchanged. Unknown builds are rejected pending compatibility validation. Native tab restoration after a VS Code restart is not covered; retrieve saved chats through Atlas.
 
 ## Local data
 

@@ -84,6 +84,7 @@ function groupProjects(sessions, catalog = []) {
     const key = projectGroupKey(session);
     const group = groups.get(key) || { name: session.project, count: 0, folders: new Map() };
     group.count++;
+    group.latest = Math.max(group.latest || 0, session.updatedAt || session.createdAt || 0);
     if (session.cwd && key === originalProjectKey(session)) group.folders.set(canonicalProjectPath(session.cwd), session.cwd);
     groups.set(key, group);
   }
@@ -102,6 +103,8 @@ function resolveProjectSelection(selection, sessions, groups) {
 }
 function orderedProjects(groups, mode, order = []) {
   const alphabetical = [...groups].sort((a, b) => a[1].name.localeCompare(b[1].name) || a[0].localeCompare(b[0]));
+  // Newest activity first; projects without chats follow alphabetically.
+  if (mode === 'recent') return alphabetical.sort((a, b) => (b[1].latest || 0) - (a[1].latest || 0));
   if (mode !== 'manual') return alphabetical;
   const positions = new Map(order.map((key, index) => [key, index]));
   return alphabetical.sort((a, b) => (positions.get(a[0]) ?? Infinity) - (positions.get(b[0]) ?? Infinity));

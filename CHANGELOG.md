@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.63 - 3 December 2026
+
+- Switch agent skills on and off: **Features** has a new **Agent skills** tab with 48 skills for Claude Code and Codex, grouped into Coding, Architecture, Token saving, Agent engineering, UI design, Websites and Content. Each has a switch and a question mark that explains what it changes, what it costs and whose public work the ideas come from. Switching one on writes its skill file where each agent loads skills (`~/.claude/skills` and `~/.agents/skills`); the four habits meant for every task (smallest change, verify before done, concise replies, read and search with discipline) also add one line each to a marked block in `CLAUDE.md` and `AGENTS.md`. Switching off removes only files and lines Chat Atlas wrote. Every skill was written for Chat Atlas from public sources and tested: with the skill, an agent showed more of the intended behaviours than without it in 47 of 48 tests, and 138 of 144 realistic requests picked the right skill with no false matches.
+- Drag every separator in the Git view: a grip between **History** and **Local changes** resizes the history, with the diff taking the rest. With **Fit window** off, a second grip under the diff sets its height. In **Keep at bottom**, the line between history and changes drags sideways. Arrow keys adjust a focused separator and a double-click returns it to its default size.
+- Sidebar chats open directly and show a spinner while running.
+- Keep Git beside the conversations: **Keep at side** docks the Git panel as a full-height column on the right (**Keep at bottom** still docks it below). Drag its left edge to resize it, use the arrow keys on the grip, or double-click to reset; history and changes stack inside it, and the history drops its author and date columns when the panel is narrow. In a window under 1100 px wide it sits at the bottom until the window grows.
+- Sort projects by latest activity: the sidebar sort control has a new **Latest** option that puts the project with the most recently updated chat on top. **A–Z** and **Manual** work as before.
+- Switch to Git with **Ctrl+G** and back again with the same key, while a project is selected.
+- Open Git much faster: a repository you have already viewed appears immediately and refreshes behind it, and the first read no longer runs the commit history in a second round or fetches a text graph that was never shown. Measured on three real projects, the repository read dropped from 3 to 8 seconds to about 1 to 3 seconds.
+
 ## 0.1.62 - 3 December 2026
 
 - Pull works in more situations: local changes no longer block it (Git still refuses, before changing anything, when an incoming commit touches a file you edited), a commit made since the last refresh no longer causes "HEAD changed", and a Pull or Push started during the background behind-main fetch now waits for it instead of being refused.
@@ -11,8 +21,10 @@
 - Resolve conflicts in the Git view: a pull that hits conflicts now pauses instead of undoing itself. The status strip shows **Merge in progress** or **Rebase in progress** with **Continue** and **Abort**; each conflicted file offers **Keep mine**, **Take incoming**, **Open file** and **Mark resolved**.
 - Stash and pull: when incoming commits change a file you edited, the message offers **Stash and pull**, which sets your changes aside, pulls, and puts them back. If the pull cannot finish, your changes are put back first.
 - Stage with checkboxes: every changed file has a box showing whether it is staged; a dash means only part of it is. **Open file** opens the selected changed file in the editor.
-- See recent chats in the sidebar: each project lists its four most recently active chats, one click from opening. The **Subfolders** sidebar view, its Features switch and the per-chat subfolder choice are removed.
+- See recent chats in the sidebar: each project lists its four most recently active chats. Selecting one opens the chat itself, and running chats show a spinner. The **Subfolders** sidebar view, its Features switch and the per-chat subfolder choice are removed.
 - Follow links in rendered HTML: links to other local pages load in the same tab, and web links open in your browser.
+- Open cross-project Claude tabs with Claude Code 2.1.334.
+- **What’s new** at the bottom of the project sidebar opens the changes from the last five versions.
 
 ## 0.1.61 - 30 November 2026
 

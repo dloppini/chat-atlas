@@ -16,14 +16,19 @@ let gitOperationFocus = '', gitOperationFailed = false, gitOperationRetry = fals
 let gitDiffId = 0, gitSelection = { mode: 'all' }, gitDiffResult = null;
 let gitAutoFit = saved.gitAutoFit !== false, gitHideHistory = saved.gitHideHistory === true, gitWrap = saved.gitWrap === true;
 let gitDiffScroll = { file: '', top: 0, left: 0, list: 0 };
+// The docked Git panel sits below the conversations or, in a wide window, beside them.
+let gitDockSide = saved.gitDockSide === true, gitSideWidth = Number.isFinite(saved.gitSideWidth) ? Math.max(320, Math.min(900, saved.gitSideWidth)) : 520;
+const gitSideFits = window.matchMedia('(min-width: 1101px)');
 let gitDocked = saved.gitDocked === true, gitDockHeight = Number.isFinite(saved.gitDockHeight) ? saved.gitDockHeight : 320, gitLive = false, gitWatchKey = null, gitDockDrag = null;
 const gitHeights = { tree: 300, diff: 640 };
-for (const key of Object.keys(gitHeights)) if (Number.isFinite(saved.gitHeights?.[key])) gitHeights[key] = Math.max(160, Math.min(1200, saved.gitHeights[key]));
-const gitWidthDefaults = { files: 240, hash: 62, author: 100, date: 80 };
-const gitWidthLimits = { files: [140, 640], hash: [48, 160], author: [60, 320], date: [60, 200] };
+for (const key of Object.keys(gitHeights)) if (Number.isFinite(saved.gitHeights?.[key])) gitHeights[key] = Math.max(80, Math.min(1200, saved.gitHeights[key]));
+const gitWidthDefaults = { files: 240, hash: 62, author: 100, date: 80, dock: 520 };
+const gitWidthLimits = { files: [140, 640], hash: [48, 160], author: [60, 320], date: [60, 200], dock: [220, 1400] };
 const gitWidths = { ...gitWidthDefaults };
 for (const key of Object.keys(gitWidths)) if (Number.isFinite(saved.gitWidths?.[key])) gitWidths[key] = Math.max(gitWidthLimits[key][0], Math.min(gitWidthLimits[key][1], saved.gitWidths[key]));
 let gitFileTree = saved.gitFileTree !== false, gitWidthDrag = null;
+// Fit window sizes the history by itself until the separator below it is dragged.
+let gitTreeSized = saved.gitTreeSized === true, gitHeightDrag = null;
 const gitCollapsed = new Set(Array.isArray(saved.gitCollapsed) ? saved.gitCollapsed.filter(path => typeof path === 'string') : []);
 const gitBranchFocus = saved.gitBranchFocus && typeof saved.gitBranchFocus === 'object' && !Array.isArray(saved.gitBranchFocus) ? saved.gitBranchFocus : {};
 let gitFocusPending = false;
@@ -41,7 +46,7 @@ let focusedGroup = saved.view === 'timeline' ? saved.focusedGroup || '' : '';
 let sidebarHidden = saved.sidebarHidden === true;
 let sidebarWidth = typeof saved.sidebarWidth === 'number' && Number.isFinite(saved.sidebarWidth) ? saved.sidebarWidth : null;
 let sidebarDrag = null;
-let projectSort = saved.projectSort === 'manual' ? 'manual' : 'alphabetical';
+let projectSort = ['manual', 'recent'].includes(saved.projectSort) ? saved.projectSort : 'alphabetical';
 let projectOrder = Array.isArray(saved.projectOrder) ? saved.projectOrder : [];
 let hiddenProjects = Array.isArray(saved.hiddenProjects) ? saved.hiddenProjects : [];
 let sidebarPreferencesLoaded = false;
@@ -63,10 +68,46 @@ function restoreScrollPosition(pageScroll) {
   for (const column of board.querySelectorAll('.column')) column.querySelector('.column-cards').scrollTop = columnScroll.get(`${board.dataset.view}:${board.dataset.mode}:${column.dataset.group}`) || 0;
   window.scrollTo({ ...pageScroll, behavior: 'instant' });
 }
-let features = null, mcpBusy = false;
+let features = null, mcpBusy = false, featuresTab = 'features';
+const openSkillHelp = new Set(), busySkills = new Set();
+const helpIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.5v.4"/><path d="M12 16.6v.2"/></svg>';
+// Agent skills scroll inside the menu, so their explanation opens in the row instead of floating below it.
+function renderSkills() {
+  const skills = features?.skills || [], list = $('feature-list'), top = list.scrollTop, focused = document.activeElement?.id;
+  const items = [];
+  for (const category of [...new Set(skills.map(skill => skill.category))]) {
+    const group = skills.filter(skill => skill.category === category), on = group.filter(skill => skill.on).length;
+    const heading = el('li', 'skill-group'); heading.append(el('h3', '', category), el('span', '', on ? `${on} of ${group.length} on` : `${group.length}`));
+    items.push(heading, ...group.map(skill => {
+      const li = el('li', `feature-row skill-row${skill.on ? ' on' : ''}`), label = `skill-${skill.id}`, tip = `skill-${skill.id}-help`, open = openSkillHelp.has(skill.id);
+      const name = el('span', 'feature-name', skill.name); name.id = label;
+      if (skill.always) name.append(el('span', 'skill-mode', 'every task'));
+      const help = button('', 'feature-help', () => { if (!openSkillHelp.delete(skill.id)) openSkillHelp.add(skill.id); renderSkills(); });
+      help.id = `${label}-about`; help.setAttribute('aria-label', `About ${skill.name}`); help.setAttribute('aria-expanded', String(open)); help.setAttribute('aria-controls', tip); help.innerHTML = helpIcon;
+      // aria-disabled rather than disabled while the host writes the files, so keyboard focus stays on the switch.
+      const control = button('', 'feature-switch', () => { if (busySkills.has(skill.id)) return; busySkills.add(skill.id); renderSkills(); send({ type: 'setSkill', id: skill.id, on: !skill.on }); });
+      control.id = `${label}-switch`; control.setAttribute('role', 'switch'); control.setAttribute('aria-checked', String(skill.on)); control.setAttribute('aria-labelledby', label);
+      if (busySkills.has(skill.id)) control.setAttribute('aria-disabled', 'true');
+      control.append(el('span', 'feature-knob'));
+      const about = el('p', 'skill-help', skill.help); about.id = tip; about.hidden = !open;
+      if (skill.credit) about.append(el('span', 'skill-credit', skill.credit));
+      li.append(name, help, control, about); return li;
+    }));
+  }
+  if (!skills.length) items.push(el('li', 'skill-empty', features ? 'Agent skills are available in local VS Code windows.' : 'Checking…'));
+  list.replaceChildren(...items); list.scrollTop = top;
+  if (focused) document.getElementById(focused)?.focus();
+}
 // One list for every on/off feature; extension settings round-trip through the host so VS Code settings stay the source of truth.
 function renderFeatures() {
   if (!$('features-menu').matches(':popover-open')) return;
+  const skillsOn = (features?.skills || []).filter(skill => skill.on).length;
+  for (const tab of $('features-tabs').children) {
+    tab.setAttribute('aria-pressed', String(tab.dataset.featuresTab === featuresTab));
+    if (tab.dataset.featuresTab === 'skills') tab.textContent = skillsOn ? `Agent skills · ${skillsOn}` : 'Agent skills';
+  }
+  $('feature-list').classList.toggle('skills', featuresTab === 'skills');
+  if (featuresTab === 'skills') return renderSkills();
   const f = features || {}, mcp = f.mcp, setting = (key, value) => send({ type: 'setFeature', key, value });
   const agents = mcp ? [mcp.claude && 'Claude Code', mcp.codex && 'Codex'].filter(Boolean) : [];
   const rows = [
@@ -97,7 +138,7 @@ function renderFeatures() {
     text.append(name);
     if (row.state) text.append(el('span', 'feature-state', row.state));
     const help = el('button', 'feature-help'); help.type = 'button'; help.setAttribute('aria-label', `About ${row.name}`); help.setAttribute('aria-describedby', tip);
-    help.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.5v.4"/><path d="M12 16.6v.2"/></svg>';
+    help.innerHTML = helpIcon;
     const bubble = el('span', 'feature-tip', row.help); bubble.id = tip; bubble.setAttribute('role', 'tooltip');
     let control;
     if (row.choices) {
@@ -124,7 +165,7 @@ function showNotice(message) {
     window.scrollTo({ ...pageScroll, behavior: 'instant' });
   }, 15000);
 }
-const persist = () => host.setState({ usageOpen, usageRange, engineeringOpen, engineeringView, engineeringPreferences: Object.fromEntries(engineeringPreferences), gitCommitDrafts:Object.fromEntries(gitCommitDrafts), gitAutoFit, gitHideHistory, gitWrap, gitDocked, gitDockHeight, themeMigrated, theme, gitBranchFocus, gitHeights, gitWidths, gitFileTree, gitCollapsed: [...gitCollapsed].slice(-300), view, cardSort, project, provider, query, showDone, selected, focusedGroup, sidebarHidden, sidebarWidth, projectSort, projectOrder, hiddenProjects });
+const persist = () => host.setState({ usageOpen, usageRange, engineeringOpen, engineeringView, engineeringPreferences: Object.fromEntries(engineeringPreferences), gitCommitDrafts:Object.fromEntries(gitCommitDrafts), gitAutoFit, gitHideHistory, gitWrap, gitDocked, gitDockSide, gitSideWidth, gitDockHeight, themeMigrated, theme, gitBranchFocus, gitHeights, gitTreeSized, gitWidths, gitFileTree, gitCollapsed: [...gitCollapsed].slice(-300), view, cardSort, project, provider, query, showDone, selected, focusedGroup, sidebarHidden, sidebarWidth, projectSort, projectOrder, hiddenProjects });
 const persistSidebar = () => { persist(); send({ type: 'sidebarPreferences', preferences: { projectSort, projectOrder, hiddenProjects, sidebarWidth } }); };
 function sidebarBounds() { return { min: 180, max: Math.max(180, Math.min(520, window.innerWidth - 480)) }; }
 function applySidebarWidth() {
@@ -168,6 +209,21 @@ function finishSidebarResize(cancel = false) {
   else persistSidebar();
   document.body.classList.remove('sidebar-resizing');
   if ($('sidebar-resizer').hasPointerCapture(drag.pointerId)) $('sidebar-resizer').releasePointerCapture(drag.pointerId);
+}
+// Changelog bullets use only **bold** and `code`; build them as nodes so release text is never parsed as HTML.
+function changelogLine(text) {
+  const li = el('li');
+  for (const part of String(text).split(/(\*\*[^*]+\*\*|`[^`]+`)/)) li.append(part.startsWith('**') && part.endsWith('**') && part.length > 4 ? el('strong', '', part.slice(2, -2)) : part.startsWith('`') && part.endsWith('`') && part.length > 2 ? el('code', '', part.slice(1, -1)) : part);
+  return li;
+}
+function renderChangelog(releases) {
+  $('changelog-list').replaceChildren(...(releases.length ? releases.map(release => {
+    const section = el('section'), title = el('h3', '', `v${release.version}`);
+    if (release.date) title.append(el('small', '', release.date));
+    section.append(title, el('ul'));
+    section.lastChild.append(...(release.items || []).map(changelogLine));
+    return section;
+  }) : [el('p', 'muted', 'No changelog is available.')]));
 }
 function el(tag, className, text) { const n = document.createElement(tag); if (className) n.className = className; if (text !== undefined) n.textContent = text; return n; }
 function button(text, className, fn, title) { const b = el('button', className, text); b.type = 'button'; b.addEventListener('click', fn); if (title) { b.title = title; b.setAttribute('aria-label', title); } return b; }
@@ -225,15 +281,27 @@ function reorderProject(source, target, after = false) {
   persistSidebar(); render();
   [...$('projects').children].find(row => row.dataset.project === source)?.querySelector('.nav')?.focus();
 }
+const gitCache = new Map(), gitDiffCache = new Map(), gitCacheKey = () => project + '\n' + (gitBranchFocus[project] || '');
+let gitDiffAwaiting = false;
+function sendGitDiff() { gitDiffAwaiting = true; send({ type: 'gitDiff', projectKey: project, requestId: ++gitDiffId, ...gitSelection }); }
 function requestGit(resetDiff = true, live = false) {
   if (gitProject !== project) gitOperationNotice = '';
-  gitProject = project; gitLive = live;
-  if (!live) gitResult = null;
-  if (resetDiff) { gitDiffResult = null; gitDiffId++; gitSelection = { mode: 'all' }; }
+  gitProject = project;
+  // Reading a large repository takes seconds, so the last view of it is shown at once and replaced when the fresh read arrives.
+  const cached = live ? null : gitCache.get(gitCacheKey());
+  if (!live) gitResult = cached?.result || null;
+  gitLive = cached ? true : live;
+  if (resetDiff) {
+    gitSelection = { mode: 'all' }; gitDiffResult = cached ? gitDiffCache.get(gitCacheKey()) || null : null;
+    // The comparison is requested alongside the repository instead of after it.
+    sendGitDiff();
+  }
   send({ type: 'gitDashboard', projectKey: project, focusRef: gitBranchFocus[project] || '', requestId: ++gitRequestId });
 }
 function focusGitBranch(ref) {
   gitFocusPending = true; gitBranchFocus[project] = ref; persist(); requestGit(false); renderGit();
+  // A branch read before is shown at once, so focus returns now instead of after the fresh read.
+  if (gitResult?.dashboard) $('git-branch-focus')?.focus({preventScroll:true});
 }
 const gitConflicted = change => /^(DD|AU|UD|UA|DU|AA|UU)$/.test(change.code);
 const gitCommits = count => count + (count === 1 ? ' commit' : ' commits');
@@ -241,6 +309,11 @@ const gitCommits = count => count + (count === 1 ? ' commit' : ' commits');
 function gitTargetRemote(repo) {
   const current = repo.branchRefs?.find(ref => ref.ref === 'refs/heads/' + repo.branch);
   return repo.remotes?.includes(gitRemotes.get(project)) ? gitRemotes.get(project) : current?.remote || repo.remotes?.[0] || '';
+}
+// Keyboard focus returns to the control the user just used once the repository view has been rebuilt.
+function settleGitFocus() {
+  if (gitFocusPending) { $('git-branch-focus')?.focus({preventScroll:true}); gitFocusPending = false; }
+  focusGitOperation(); gitOperationFocus = '';
 }
 function focusGitOperation() {
   if (!gitOperationFocus) return;
@@ -257,19 +330,47 @@ function applyGitLayout() {
   document.body.classList.toggle('git-auto-fit', gitAutoFit);
   document.body.classList.toggle('git-hide-history', gitHideHistory);
   document.body.classList.toggle('git-wrap', gitWrap);
+  document.body.classList.toggle('git-tree-sized', gitTreeSized);
   for (const [selector, pressed] of [['.git-fit', gitAutoFit], ['.git-focus', gitHideHistory], ['.git-wrap-toggle', gitWrap]]) {
     document.querySelector(selector)?.setAttribute('aria-pressed', String(pressed));
   }
 }
 function gitHeightControl(key, label) {
   const field = el('label', 'git-height', label + ' height');
-  const input = el('input'); input.type = 'number'; input.min = '160'; input.max = '1200'; input.step = '20';
+  const input = el('input'); input.type = 'number'; input.min = '80'; input.max = '1200'; input.step = '20';
   input.name = key + '-height'; input.value = gitHeights[key]; input.setAttribute('aria-label', label + ' height in pixels');
   input.addEventListener('change', () => {
     if (!input.validity.valid || !input.value) { input.value = gitHeights[key]; return; }
     gitHeights[key] = Number(input.value); $('git-dashboard').style.setProperty('--git-' + key + '-height', gitHeights[key] + 'px'); persist();
   });
   field.append(input, el('span', '', 'px')); return field;
+}
+// Horizontal separators work like the vertical ones: drag, arrow keys, or double-click to return to the default size.
+function gitHeightHandle(key, label, pane) {
+  const handle = el('div', 'git-split'); handle.tabIndex = 0; handle.dataset.key = key;
+  handle.title = 'Drag to resize · Arrow keys adjust · Double-click resets';
+  handle.setAttribute('role', 'separator'); handle.setAttribute('aria-orientation', 'horizontal'); handle.setAttribute('aria-label', 'Resize ' + label);
+  handle.setAttribute('aria-valuemin', '80'); handle.setAttribute('aria-valuemax', '1200'); handle.setAttribute('aria-valuenow', String(gitHeights[key]));
+  const apply = () => {
+    $('git-dashboard').style.setProperty('--git-' + key + '-height', gitHeights[key] + 'px'); applyGitLayout();
+    handle.setAttribute('aria-valuenow', String(gitHeights[key]));
+    const input = document.querySelector(`.git-height input[name="${key}-height"]`); if (input) input.value = gitHeights[key];
+  };
+  const resize = height => { gitHeights[key] = Math.round(Math.max(80, Math.min(1200, height))); if (key === 'tree') gitTreeSized = true; apply(); };
+  const current = () => document.querySelector(pane)?.getBoundingClientRect().height || gitHeights[key];
+  handle.addEventListener('pointerdown', e => {
+    if (e.button) return;
+    e.preventDefault(); gitHeightDrag = { y: e.clientY, height: current() };
+    handle.setPointerCapture(e.pointerId); document.body.classList.add('git-resizing-rows');
+  });
+  handle.addEventListener('pointermove', e => { if (gitHeightDrag) resize(gitHeightDrag.height + e.clientY - gitHeightDrag.y); });
+  handle.addEventListener('lostpointercapture', () => { gitHeightDrag = null; document.body.classList.remove('git-resizing-rows'); persist(); });
+  handle.addEventListener('dblclick', () => { gitHeights[key] = key === 'tree' ? 300 : 640; if (key === 'tree') gitTreeSized = false; apply(); persist(); });
+  handle.addEventListener('keydown', e => {
+    if (!['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    e.preventDefault(); resize(current() + (e.key === 'ArrowDown' ? 1 : -1) * (e.shiftKey ? 64 : 16)); persist();
+  });
+  return handle;
 }
 function gitGraphLayout(commits) {
   const lanes = [], positions = [], byHash = new Map(), colors = new Map();
@@ -339,18 +440,45 @@ function gitWidthHandle(key, label, direction) {
   });
   return handle;
 }
-function toggleGitDock() {
-  gitDocked = !gitDocked; persist();
+// Each placement button is a switch: pressing the active one releases the panel, pressing the other moves it.
+function toggleGitDock(position) {
+  gitDocked = !(gitDocked && (gitDockSide ? 'right' : 'bottom') === position); gitDockSide = position === 'right'; persist();
   if (gitDocked && gitOpen) selectProjectView(false); else render();
-  document.querySelector('.git-dock')?.focus({ preventScroll: true });
+  document.querySelector(`.git-dock[data-dock="${position}"]`)?.focus({ preventScroll: true });
+}
+// The side separator is permanent markup: the panel behind it is rebuilt often, the grip is not.
+function wireGitSideResizer() {
+  const handle = $('git-side-resizer');
+  const apply = () => { document.body.style.setProperty('--git-side-width', gitSideWidth + 'px'); handle.setAttribute('aria-valuenow', String(gitSideWidth)); };
+  const resize = width => { gitSideWidth = Math.round(Math.max(320, Math.min(width, 900, window.innerWidth * .6))); apply(); };
+  handle.addEventListener('pointerdown', e => { if (e.button) return; e.preventDefault(); gitDockDrag = { x: e.clientX, width: gitSideWidth }; handle.setPointerCapture(e.pointerId); document.body.classList.add('git-resizing'); });
+  handle.addEventListener('pointermove', e => { if (gitDockDrag) resize(gitDockDrag.width + gitDockDrag.x - e.clientX); });
+  handle.addEventListener('lostpointercapture', () => { gitDockDrag = null; document.body.classList.remove('git-resizing'); persist(); });
+  handle.addEventListener('dblclick', () => { resize(520); persist(); });
+  handle.addEventListener('keydown', e => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+    e.preventDefault(); resize(gitSideWidth + (e.key === 'ArrowLeft' ? 1 : -1) * (e.shiftKey ? 64 : 16)); persist();
+  });
+  // A window that becomes too narrow (or wide enough) moves the panel without waiting for another render.
+  gitSideFits.addEventListener('change', () => renderGit());
+  apply();
 }
 function renderGit(rebuild = true) {
   const active = gitOpen && !!project;
   const engineering = engineeringOpen && !!project;
   const usage = usageOpen && !active && !engineering;
   const docked = gitDocked && !!project && !active && !usage;
+  // A window too narrow for a side panel keeps it at the bottom, so the choice is not lost when the window grows again.
+  const side = docked && gitDockSide && gitSideFits.matches;
   document.body.classList.toggle('git-mode', active);
   document.body.classList.toggle('git-docked', docked);
+  document.body.classList.toggle('git-dock-side', side);
+  $('git-side-resizer').hidden = !side;
+  {
+    const dashboard = $('git-dashboard'), app = $('main').parentElement;
+    if (side && dashboard.parentElement !== app) app.insertBefore(dashboard, $('detail'));
+    else if (!side && dashboard.parentElement !== $('main')) $('main').insertBefore(dashboard, $('board'));
+  }
   applyGitLayout();
   if (!active) document.querySelectorAll('#sources, .toolbar, .filterbar, #board, main > footer').forEach(node => { node.hidden = false; });
   $('project-views').hidden = !project;
@@ -377,7 +505,7 @@ function renderGit(rebuild = true) {
       queryEngineering();
     }
   } else engineeringProject = '';
-  const section = $('git-dashboard'), layout = project + (active ? ':full' : ':dock');
+  const section = $('git-dashboard'), layout = project + (active ? ':full' : side ? ':side' : ':dock');
   if (!active && !docked) { delete section.dataset.layout; return; }
   if (active) $('detail').hidden = true;
   if (gitProject !== project) requestGit();
@@ -389,7 +517,7 @@ function renderGit(rebuild = true) {
   const scrollPosition = { top: historyScroll?.scrollTop || 0, left: historyScroll?.scrollLeft || 0 };
   section.replaceChildren();
   section.style.setProperty('--git-dock-height', gitDockHeight + 'px');
-  if (docked) section.append(gitDockHandle());
+  if (docked && !side) section.append(gitDockHandle());
   section.setAttribute('aria-busy', String(!gitResult));
   if (!gitResult || gitResult.error) {
     const message = el('p', 'notice', gitResult?.error || 'Reading repository...');
@@ -434,12 +562,13 @@ function renderGit(rebuild = true) {
   repoHead.append(sync);
   const fit = button('Fit window', 'quiet git-fit', () => { gitAutoFit = !gitAutoFit; applyGitLayout(); persist(); });
   const focus = button('Hide history', 'quiet git-focus', () => { gitHideHistory = !gitHideHistory; applyGitLayout(); persist(); });
-  const dock = button('Keep at bottom', 'quiet git-dock', toggleGitDock);
-  dock.title = 'Keep Git docked below conversations, updating live';
-  focus.setAttribute('aria-controls', 'git-history'); dock.setAttribute('aria-pressed', String(gitDocked));
+  const dock = button('Keep at bottom', 'quiet git-dock', () => toggleGitDock('bottom')), dockSide = button('Keep at side', 'quiet git-dock', () => toggleGitDock('right'));
+  dock.dataset.dock = 'bottom'; dockSide.dataset.dock = 'right';
+  dock.title = 'Keep Git docked below conversations, updating live'; dockSide.title = 'Keep Git docked beside conversations, updating live (needs a window wider than 1100px, otherwise it sits at the bottom)';
+  focus.setAttribute('aria-controls', 'git-history'); dock.setAttribute('aria-pressed', String(gitDocked && !gitDockSide)); dockSide.setAttribute('aria-pressed', String(gitDocked && gitDockSide));
   if (docked) layoutActions.append(button('Expand', 'quiet', () => selectProjectView(true)));
   else layoutActions.append(fit);
-  layoutActions.append(focus, dock); repoHead.append(layoutActions); section.append(repoHead);
+  layoutActions.append(focus, dock, dockSide); repoHead.append(layoutActions); section.append(repoHead);
   for (const key of Object.keys(gitHeights)) section.style.setProperty('--git-' + key + '-height', gitHeights[key] + 'px');
   applyGitWidths();
   const position = el('div', 'git-position');
@@ -531,8 +660,11 @@ function renderGit(rebuild = true) {
   }
   branches.append(branchLabels);
   repoHead.insertBefore(branches, layoutActions); section.append(history);
+  // Docked, history and changes sit side by side with a vertical separator; otherwise they stack with a horizontal one.
+  if (docked && !side) history.append(gitWidthHandle('dock', 'history', 1)); else section.append(gitHeightHandle('tree', 'history', '.git-history-scroll'));
   scroll.scrollTop = scrollPosition.top; scroll.scrollLeft = scrollPosition.left;
   const inspector = el('section', 'git-inspector'); inspector.id = 'git-inspector'; section.append(inspector);
+  if (!docked) section.append(gitHeightHandle('diff', 'diff', '.git-diff-layout'));
   renderGitDiff();
   applyGitLayout();
   if (messageSelection && $('git-commit-message')) { $('git-commit-message').focus({preventScroll:true}); $('git-commit-message').setSelectionRange(...messageSelection); }
@@ -1040,7 +1172,7 @@ function selectGitDiff(selection) {
   // Picking another file in the same comparison keeps the list on screen until its diff arrives, so rows do not blink away under the pointer.
   if (!gitDiffResult?.diff || selection.mode !== gitSelection.mode || selection.commit !== gitSelection.commit) gitDiffResult = null;
   gitSelection = selection;
-  send({type:'gitDiff',projectKey:project,requestId:++gitDiffId,...selection});
+  sendGitDiff();
   renderGit();
   const target = selection.mode === 'commit' ? [...document.querySelectorAll('.git-commit')].find(n => n.dataset.commit === selection.commit) : document.querySelector(`#git-inspector [data-diff-mode="${selection.mode}"]`);
   target?.focus({preventScroll:true});
@@ -1304,6 +1436,16 @@ function syncProjectRunning() {
     indicator.setAttribute('role', 'img'); indicator.setAttribute('aria-label', status); indicator.title = status;
     if (!previous) row.querySelector('.project-name-row').append(indicator);
   }
+  // The chats listed under each project carry the same spinner while they run.
+  const running = new Set(data.sessions.filter(session => session.running).map(session => session.key));
+  for (const nav of $('projects').querySelectorAll('.project-chat .nav')) {
+    const on = running.has(nav.dataset.chat), previous = nav.querySelector('.run-indicator');
+    nav.setAttribute('aria-label', nav.dataset.chatLabel + (on ? ', running' : ''));
+    if (on === !!previous) continue;
+    if (!on) { previous.remove(); continue; }
+    const indicator = el('span', 'run-indicator'); indicator.setAttribute('aria-hidden', 'true'); indicator.title = 'Running';
+    nav.insertBefore(indicator, nav.lastChild);
+  }
 }
 // Same N/D/M mapping as the file badges; every other change (M, R, C, T, U) reads as modified.
 const gitDotKinds = [['N','new'],['M','modified'],['D','deleted']];
@@ -1435,8 +1577,9 @@ function render(pageScroll = captureScrollPosition()) {
     // The four most recently active chats sit under their project, so the last few threads are one click away.
     const children = (latestChats.get(key) || []).map(s => {
       const child = el('div', 'project-chat'), age = activityAge(s.updatedAt || s.createdAt);
-      const nav = button('', `nav${detailKey === s.key && !$('detail').hidden ? ' active' : ''}`, () => { chooseProject(key); if (gitOpen || engineeringOpen || usageOpen) selectProjectView(false); select(s); }, `${s.title}, ${p.name}, active ${age}`);
-      nav.title = s.title;
+      // Opens the chat itself in its provider; the board stays where it is.
+      const nav = button('', `nav${selected === s.key ? ' active' : ''}`, () => select(s, true), `Open ${s.title}, ${p.name}, active ${age}`);
+      nav.title = `Open ${s.title}`; nav.dataset.chat = s.key; nav.dataset.chatLabel = nav.getAttribute('aria-label');
       nav.append(el('span', 'project-chat-title', s.title), el('span', 'project-count', age.replace(' ago', '')));
       child.append(nav); return child;
     });
@@ -1811,6 +1954,7 @@ window.addEventListener('message', e => {
     syncProjectRunning(); renderSummary();
     return;
   }
+  if (m.type === 'changelog' && Array.isArray(m.releases)) { renderChangelog(m.releases); return; }
   if (m.type === 'gitSummary' && m.summary && typeof m.summary === 'object') { gitSummary = m.summary; gitBehind = m.behind && typeof m.behind === 'object' ? m.behind : {}; gitBranches = m.branches && typeof m.branches === 'object' ? m.branches : {}; syncProjectGit(); return; }
   if (m.type === 'theme' && ['system', 'pearl', 'dark'].includes(m.theme)) {
     themeMigrated = true;
@@ -1821,7 +1965,7 @@ window.addEventListener('message', e => {
   }
   if (m.type === 'data') {
     if (!sidebarPreferencesLoaded && m.sidebarPreferences) {
-      projectSort = m.sidebarPreferences.projectSort === 'manual' ? 'manual' : 'alphabetical';
+      projectSort = ['manual', 'recent'].includes(m.sidebarPreferences.projectSort) ? m.sidebarPreferences.projectSort : 'alphabetical';
       projectOrder = m.sidebarPreferences.projectOrder || [];
       hiddenProjects = m.sidebarPreferences.hiddenProjects || [];
       sidebarWidth = typeof m.sidebarPreferences.sidebarWidth === 'number' && Number.isFinite(m.sidebarPreferences.sidebarWidth) ? m.sidebarPreferences.sidebarWidth : null;
@@ -1844,32 +1988,36 @@ window.addEventListener('message', e => {
       if (local) {
         const mode = gitSelection.mode === 'all' || gitSelection.mode === 'commit' ? 'all' : operation.action === 'stage' ? 'staged' : operation.action === 'unstage' ? 'working' : gitSelection.mode;
         const file = operation.action !== 'commit' && gitSelection.mode === 'all' && gitSelection.file;
-        if (!file) { gitDiffResult = null; gitDiffId++; }
+        if (!file) { gitDiffResult = null; gitDiffId++; gitDiffAwaiting = false; }
         gitSelection = file ? { mode, file } : { mode };
       }
       // The current view stays on screen while the repository is read again.
       requestGit(false, 'force'); renderGit(); focusGitOperation();
     } else renderGit();
   }
-  if (m.type === 'gitChanged' && m.projectKey === project && m.projectKey === gitWatchKey && !gitOperation && !gitDockDrag && !gitWidthDrag) requestGit(false, true);
+  if (m.type === 'gitChanged' && m.projectKey === project && m.projectKey === gitWatchKey && !gitOperation && !gitDockDrag && !gitWidthDrag && !gitHeightDrag) requestGit(false, true);
   if (m.type === 'gitDiff' && m.projectKey === project && m.requestId === gitDiffId) {
     const same = gitDiffResult && JSON.stringify(gitDiffResult.diff) === JSON.stringify(m.diff) && gitDiffResult.error === m.error;
-    gitDiffResult = m; if (!same) renderGitDiff();
+    gitDiffResult = m; gitDiffAwaiting = false; if (!same) renderGitDiff();
+    if (!m.error && gitSelection.mode === 'all' && !gitSelection.file) gitDiffCache.set(gitCacheKey(), m);
   }
   if (m.type === 'gitDashboard' && m.projectKey === project && m.requestId === gitRequestId) {
     const live = gitLive; gitLive = false;
     // Live refreshes only touch the DOM when the repository actually changed.
-    if (live === true && gitResult && JSON.stringify(gitResult.dashboard) === JSON.stringify(m.dashboard) && gitResult.error === m.error) return;
+    if (live === true && gitResult && JSON.stringify(gitResult.dashboard) === JSON.stringify(m.dashboard) && gitResult.error === m.error) { settleGitFocus(); return; }
     gitResult = m; renderGit();
+    if (m.dashboard) gitCache.set(gitCacheKey(), { result: m });
     if (m.dashboard) { gitSummary = { ...gitSummary, [m.projectKey]: m.dashboard.changes.map(change => change.code) }; if (typeof m.dashboard.branch === 'string') gitBranches = { ...gitBranches, [m.projectKey]: m.dashboard.branch === 'Detached HEAD' ? `detached ${m.dashboard.head?.slice(0, 7) || ''}`.trim() : m.dashboard.branch }; syncProjectGit(); }
-    if (live && !m.error && gitDiffResult && gitSelection.mode !== 'commit') {
+    // A comparison requested together with this read is already on its way.
+    if (gitDiffAwaiting) { /* its reply renders the diff */ }
+    else if (live && !m.error && gitDiffResult && gitSelection.mode !== 'commit') {
       // A file that was committed or reverted meanwhile falls back to the first remaining change.
       if (gitSelection.file && !m.dashboard.changes.some(change => change.file === gitSelection.file)) { const { file, ...rest } = gitSelection; gitSelection = rest; }
-      send({ type: 'gitDiff', projectKey: project, requestId: ++gitDiffId, ...gitSelection });
+      sendGitDiff();
     }
-    else if (!m.error && !gitDiffResult) selectGitDiff(gitSelection);
-    if (!m.error && gitFocusPending) $('git-branch-focus')?.focus({preventScroll:true}); gitFocusPending = false;
-    focusGitOperation(); gitOperationFocus = '';
+    // The comparison normally left with the read; this covers a read that was started without one.
+    else if (!m.error && !gitDiffResult) { sendGitDiff(); renderGitDiff(); }
+    settleGitFocus();
   }
   if (m.requestId === handoffRequest && m.key === $('handoff-dialog').dataset.key && $('handoff-dialog').open) {
     if (m.type === 'handoffFiles') {
@@ -1943,7 +2091,7 @@ window.addEventListener('message', e => {
     mcpBusy = false;
     showNotice(m.text);
   }
-  if (m.type === 'features' && m.features) { features = m.features; renderFeatures(); }
+  if (m.type === 'features' && m.features) { features = m.features; busySkills.clear(); renderFeatures(); }
   if (m.type === 'projectPicked' && data.projectCatalog.some(item => item.key === m.key)) { chooseProject(m.key); if (m.git) selectProjectView(true); }
 });
 $('search').value = query;
@@ -2001,6 +2149,7 @@ $('new-chat-claude').addEventListener('click', () => startNewChat('claude'));
 $('close-new-chat').addEventListener('click', () => $('new-chat-dialog').close());
 $('new-chat-dialog').addEventListener('close', () => { newChatTarget = null; });
 $('all-settings').addEventListener('click', () => { $('features-menu').hidePopover(); send({ type: 'settings' }); });
+for (const tab of $('features-tabs').children) tab.addEventListener('click', () => { featuresTab = tab.dataset.featuresTab; $('feature-list').scrollTop = 0; renderFeatures(); });
 $('features-menu').addEventListener('beforetoggle', e => {
   if (e.newState !== 'open') return;
   const r = $('settings').getBoundingClientRect(), menu = $('features-menu');
@@ -2010,6 +2159,7 @@ $('features-menu').addEventListener('beforetoggle', e => {
 });
 $('features-menu').addEventListener('toggle', e => { $('settings').setAttribute('aria-expanded', String(e.newState === 'open')); if (e.newState === 'open') renderFeatures(); });
 $('feedback').addEventListener('click', () => send({ type: 'feedback' }));
+wireGitSideResizer();
 $('sidebar-toggle').addEventListener('click', () => {
   if (narrowWorkspace.matches) drawer.showModal();
   else { sidebarHidden = !sidebarHidden; persist(); }
@@ -2033,6 +2183,8 @@ $('project-form').addEventListener('submit', e => {
   send(projectDialogTarget ? { type: 'linkProjectFolder', projectKey: projectDialogTarget, folder: $('project-folder').value } : { type: 'createProject', key: projectDialogKey, name: $('project-name').value, folder: $('project-folder').value });
 });
 $('hidden-projects').addEventListener('click', () => $('hidden-projects-dialog').showModal());
+$('changelog-open').addEventListener('click', () => { $('changelog-list').replaceChildren(el('p', 'muted', 'Loading…')); $('changelog-dialog').showModal(); send({ type: 'changelog' }); });
+$('close-changelog').addEventListener('click', () => $('changelog-dialog').close());
 $('close-hidden-projects').addEventListener('click', () => $('hidden-projects-dialog').close());
 const sidebarResizer = $('sidebar-resizer');
 sidebarResizer.addEventListener('pointerdown', e => {
@@ -2067,6 +2219,13 @@ document.addEventListener('keydown', e => {
     e.preventDefault();
     selectProjectView(false);
     $('conversation-switch').focus();
+    return;
+  }
+  // From conversations the same shortcut opens Git, so Ctrl+G flips between the two.
+  if (project && e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && e.key.toLowerCase() === 'g') {
+    e.preventDefault();
+    selectProjectView(true);
+    $('git-switch').focus();
     return;
   }
   if (e.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) {

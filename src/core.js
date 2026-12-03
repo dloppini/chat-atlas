@@ -548,4 +548,12 @@ function publicSessions(sessions, state, now = Date.now(), runningTimeoutMs = DE
     return { ...s, ...card, running, attention, attentionAt: attention === 'question' ? question.at : attention ? activeTurnAt : 0, title: card.title || s.title, project: target?.name || automatic?.name || s.project, ...(target ? { projectOverride } : {}) };
   });
 }
-module.exports = { passages, searchPatterns, lastMatch, fileMatch, DEFAULT_TOPICS, DEFAULT_RUNNING_TIMEOUT_MS, UUID, claudeProjectPrompt, parseLines, parseSession, sample, classify, reconcile, publicSessions, SessionIndex };
+// Newest-first "## version - date" sections of a Keep-a-Changelog style file, as plain-text bullets.
+function changelogReleases(text, count = 5) {
+  return String(text).split(/^## /m).slice(1, count + 1).map(block => {
+    const [head, ...lines] = block.split(/\r?\n/);
+    const [version, date = ''] = head.split(/\s+-\s+/);
+    return { version: version.trim(), date: date.trim(), items: lines.filter(line => line.startsWith('- ')).map(line => line.slice(2).trim()) };
+  });
+}
+module.exports = { changelogReleases, passages, searchPatterns, lastMatch, fileMatch, DEFAULT_TOPICS, DEFAULT_RUNNING_TIMEOUT_MS, UUID, claudeProjectPrompt, parseLines, parseSession, sample, classify, reconcile, publicSessions, SessionIndex };

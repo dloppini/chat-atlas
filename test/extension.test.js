@@ -90,7 +90,7 @@ async function extensionHarness(t, stored = {}, sessions = []) {
       } };
       if (name === 'node:fs') return { watch: (root, options, callback) => { const watcher = { root, options, callback, on() {}, close() { this.closed = true; } }; watchers.push(watcher); return watcher; } };
       if (name === './providers') return { openNativeSession: async (_, session) => { chats.push(['native', session]); return true; }, openNewProjectChat: (...args) => chats.push(args.slice(1, 3)) };
-      if (['./chat-files', './explorer-menu', './rendered'].includes(name)) return require('../src/' + name.slice(2));
+      if (['./chat-files', './explorer-menu', './rendered', './skills'].includes(name)) return require('../src/' + name.slice(2));
       if (name === './git') return require('../src/git');
       if (name === '../media/projects') return projects;
       return require(name);
@@ -547,6 +547,58 @@ test('Features list reports MCP registration, disconnects through the agent CLIs
   await h.send({ type: 'setFeature', key: 'notifications', value: 'loud' });
   await h.send({ type: 'setFeature', key: 'codexHome', value: 'C:/elsewhere' });
   assert.deepEqual(updates, [['checkBehindMain', false], ['notifications', 'all']]);
+});
+
+test('Agent skill switches write and remove only Chat Atlas files, and keep the standing block inside its markers', async t => {
+  const h = await extensionHarness(t);
+  const { skills } = require('../src/skills');
+  const standing = skills.find(skill => skill.always), onDemand = skills.find(skill => !skill.always);
+  // Codex skills live under the user's home, so the test points the home directory at its temp folder.
+  const env = { USERPROFILE: process.env.USERPROFILE, HOME: process.env.HOME };
+  process.env.USERPROFILE = process.env.HOME = h.root;
+  t.after(() => { for (const key of Object.keys(env)) if (env[key] === undefined) delete process.env[key]; else process.env[key] = env[key]; });
+  const file = (home, id) => home === 'codex' ? path.join(h.root, '.agents', 'skills', `atlas-${id}`, 'SKILL.md') : path.join(h.root, home, 'skills', `atlas-${id}`, 'SKILL.md');
+  const state = id => h.messages.findLast(m => m.type === 'features').features.skills.find(skill => skill.id === id).on;
+  await fs.rm(path.join(h.root, 'codex'), { recursive: true, force: true });
+  await h.send({ type: 'setSkill', id: onDemand.id, on: true });
+  assert.match(h.messages.findLast(m => m.type === 'notice').text, /Install Claude Code or Codex/, 'No agent home, nothing written');
+  await fs.mkdir(path.join(h.root, 'claude'), { recursive: true }); await fs.mkdir(path.join(h.root, 'codex'), { recursive: true });
+  await fs.writeFile(path.join(h.root, 'claude', 'CLAUDE.md'), '# My rules\nKeep this.\n');
+  await h.send({ type: 'setSkill', id: onDemand.id, on: true });
+  await h.send({ type: 'setSkill', id: standing.id, on: true });
+  await h.send({ type: 'setSkill', id: 'no-such-skill', on: true });
+  for (const home of ['claude', 'codex']) assert.match(await fs.readFile(file(home, onDemand.id), 'utf8'), new RegExp(`^---\\nname: atlas-${onDemand.id}\\ndescription: ".+"\\n---\\n<!-- chat-atlas-skill -->`));
+  assert.equal(state(onDemand.id), true); assert.equal(state(standing.id), true);
+  const rules = await fs.readFile(path.join(h.root, 'claude', 'CLAUDE.md'), 'utf8');
+  assert.ok(rules.startsWith('# My rules\nKeep this.\n\n<!-- chat-atlas-skills:start -->\n') && rules.includes(`- ${standing.name}: ${standing.always}\n<!-- chat-atlas-skills:end -->\n`), 'Standing digest is appended in a marked block');
+  assert.ok(!rules.includes(onDemand.name), 'On-demand skills stay out of the instructions file');
+  await fs.appendFile(path.join(h.root, 'claude', 'CLAUDE.md'), 'Later rule.\n');
+  await fs.writeFile(file('codex', onDemand.id), 'My own version');
+  await h.send({ type: 'setSkill', id: onDemand.id, on: false });
+  await h.send({ type: 'setSkill', id: standing.id, on: false });
+  assert.equal(await fs.readFile(file('codex', onDemand.id), 'utf8'), 'My own version', 'A skill file without the marker is never removed');
+  await assert.rejects(fs.stat(path.dirname(file('claude', onDemand.id))), { code: 'ENOENT' });
+  assert.equal(state(onDemand.id), false);
+  assert.equal(await fs.readFile(path.join(h.root, 'claude', 'CLAUDE.md'), 'utf8'), '# My rules\nKeep this.\n\nLater rule.\n', 'Only the marked block leaves the instructions file');
+  assert.equal(await fs.readFile(path.join(h.root, 'codex', 'AGENTS.md'), 'utf8'), '');
+  await h.send({ type: 'setSkill', id: onDemand.id, on: true });
+  assert.equal(await fs.readFile(file('codex', onDemand.id), 'utf8'), 'My own version', 'Switching on never overwrites a file the user owns');
+});
+
+test('Skill catalogue entries are complete and fit the agents\' limits', () => {
+  const { skills, skillFile } = require('../src/skills');
+  assert.ok(skills.length >= 20);
+  assert.equal(new Set(skills.map(skill => skill.id)).size, skills.length);
+  for (const skill of skills) {
+    assert.match(skill.id, /^[a-z][a-z0-9-]{2,40}$/, skill.id);
+    assert.ok(skill.name && skill.category && skill.credit, skill.id);
+    assert.ok(skill.description.length >= 80 && skill.description.length <= 440 && !skill.description.includes('\n'), `${skill.id} description`);
+    assert.ok(skill.help.length >= 120 && skill.help.length <= 520, `${skill.id} help`);
+    const words = skill.body.split(/\s+/).length;
+    assert.ok(words >= 120 && words <= 380, `${skill.id} body has ${words} words`);
+    assert.ok(skill.always.split(/\s+/).filter(Boolean).length <= 60, `${skill.id} digest`);
+    assert.ok(!/—/.test(skillFile(skill)), `${skill.id} has an em dash`);
+  }
 });
 
 test('Attention notifications fire once per transition after the baseline publish and open the chat', async t => {

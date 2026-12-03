@@ -16,10 +16,11 @@ function demoGitDashboard(dashboard, focusRef) {
   return dashboard;
 }
 window.atlasMessages=[];
-const demoFeatures={mcp:{claude:true,codex:false},highlightActiveFiles:false,checkBehindMain:true,renderedFiles:false,notifications:'questions',claudeTerminal:false};
+const demoFeatures={skills:${JSON.stringify(require('../src/skills').skills.map(({ id, category, name, help, credit, always }, index) => ({ id, category, name, help, credit, always: !!always, on: index === 0 }))).replaceAll('<', '\\u003c')},mcp:{claude:true,codex:false},highlightActiveFiles:false,checkBehindMain:true,renderedFiles:false,notifications:'questions',claudeTerminal:false};
 window.atlasPreview={getState:()=>JSON.parse(localStorage.getItem('atlasDemoUi')||'null'),setState:s=>localStorage.setItem('atlasDemoUi',JSON.stringify(s)),postMessage:m=>{
   window.atlasMessages.push(m);
-  if(m.type==='ready'||m.type==='setFeature'||m.type==='registerMcp'){
+  if(m.type==='ready'||m.type==='setFeature'||m.type==='registerMcp'||m.type==='setSkill'){
+    if(m.type==='setSkill')demoFeatures.skills.find(s=>s.id===m.id).on=m.on;
     if(m.type==='setFeature')demoFeatures[m.key==='claudeTileAction'?'claudeTerminal':m.key]=m.key==='claudeTileAction'?m.value==='terminal':m.value;
     if(m.type==='registerMcp'){demoFeatures.mcp={claude:m.connect!==false,codex:m.connect!==false};window.postMessage({type:'mcpRegistered',text:'Demo preview: no agent configuration was changed.'});}
     setTimeout(()=>window.postMessage({type:'features',features:demoFeatures}),20);
@@ -36,6 +37,7 @@ window.atlasPreview={getState:()=>JSON.parse(localStorage.getItem('atlasDemoUi')
   }
   if(m.type==='select')setTimeout(()=>window.postMessage({type:'detail',key:m.key,messages:[{role:'user',text:board.sessions.find(s=>s.key===m.key).preview},{role:'assistant',text:'The changes are ready for review. This is a demonstration conversation.'}]}),5);
   if(m.type==='open')window.postMessage({type:'notice',text:'Demo preview: the installed extension resumes this conversation in its provider.'});
+  if(m.type==='changelog')window.postMessage({type:'changelog',releases:${JSON.stringify(require('../src/core').changelogReleases(require('node:fs').readFileSync(path.join(__dirname, '../marketplace/CHANGELOG.md'), 'utf8'))).replaceAll('<', '\\u003c')}});
   if(m.type==='feedback')window.postMessage({type:'notice',text:'Demo preview: VS Code offers Report a bug, Request a feature, and View existing reports. Reports open as public GitHub drafts; nothing is submitted automatically.'});
   if(m.type==='gitOperation'){setTimeout(()=>{
     if(m.action==='stage')demoChanges=demoChanges.map(c=>m.files.includes(c.file)?{...c,code:c.code==='??'?'A ':'M '}:c);

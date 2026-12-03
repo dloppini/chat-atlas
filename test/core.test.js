@@ -65,6 +65,9 @@ test('Search reads the omitted middle of large transcripts, caches it and update
 test('Manual project sorting survives alphabetical mode and appends new projects without losing saved order', () => {
   const groups = groupProjects([{ project: 'Zulu', cwd: '/z' }, { project: 'Alpha', cwd: '/a' }, { project: 'Beta', cwd: '/b' }]);
   const keys = (mode, order) => orderedProjects(groups, mode, order).map(([key]) => key);
+  // The newest chat decides the order in 'recent'; a project without chats comes last, then by name.
+  const recent = orderedProjects([['b', { name: 'Beta', latest: 5 }], ['a', { name: 'Alpha', latest: 9 }], ['e', { name: 'Empty' }], ['c', { name: 'Cora', latest: 9 }]], 'recent').map(([key]) => key);
+  assert.deepEqual(recent, ['a', 'c', 'b', 'e']);
   const order = ['path:/z', 'path:/a'];
   assert.deepEqual(keys('manual', order), ['path:/z', 'path:/a', 'path:/b']);
   assert.deepEqual(keys('alphabetical', order), ['path:/a', 'path:/b', 'path:/z']);
@@ -532,4 +535,14 @@ test('Last activity comes from messages and agent steps, not from opening the ch
     { type: 'turn_context', timestamp: iso(stat.mtimeMs), payload: { cwd: '/code/demo' } }], stat, { thread_name: 'Renamed', updated_at: iso(stat.mtimeMs) });
   assert.equal(codex.updatedAt, worked);
   assert.equal(parseSession('claude', `${id}.jsonl`, [{ type: 'user', sessionId: id, cwd: '/code/demo', message: { content: 'No timestamps' } }], stat).updatedAt, stat.mtimeMs);
+});
+
+test('Changelog releases return the newest five versions with their dates and bullets', () => {
+  const { changelogReleases } = require('../src/core');
+  const text = '# Changelog\r\n\r\n' + Array.from({ length: 7 }, (_, i) => `## 0.1.${70 - i} - ${i + 1} December 2026\r\n\r\n- First **bold** change\r\n- Second \`code\` change\r\nwrapped text is ignored\r\n`).join('\r\n');
+  const releases = changelogReleases(text);
+  assert.equal(releases.length, 5);
+  assert.deepEqual(releases[0], { version: '0.1.70', date: '1 December 2026', items: ['First **bold** change', 'Second `code` change'] });
+  assert.equal(releases[4].version, '0.1.66');
+  assert.deepEqual(changelogReleases('no sections'), []);
 });
