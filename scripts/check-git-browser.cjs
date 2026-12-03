@@ -1,5 +1,6 @@
 async page => {
-  await page.reload();
+  await page.setViewportSize({width:1440,height:1000});await page.reload();
+  await page.getByRole('button',{name:/^Chat Atlas, 1 conversations/}).click();
   await page.getByRole('button', {name:'Git',exact:true}).click();
   await page.waitForSelector('.git-patch');
   if(await page.locator('#git-switch svg').count()!==1)throw Error('Missing Git icon');

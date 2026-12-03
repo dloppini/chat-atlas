@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.62 - 3 December 2026
+
+- Pull works in more situations: local changes no longer block it (Git still refuses, before changing anything, when an incoming commit touches a file you edited), a commit made since the last refresh no longer causes "HEAD changed", and a Pull or Push started during the background behind-main fetch now waits for it instead of being refused.
+- Pull diverged branches: when both sides have new commits, Pull merges them, or rebases when your `pull.rebase` setting says so. If they conflict, the pull pauses so you can resolve the files here.
+- Sign in when needed: Fetch, Pull and Push that you start may open your Git credential manager's sign-in window instead of failing when a token has expired. Background checks still never prompt.
+- See what is pending: **Pull** and **Push** show their commit counts, the next useful step is highlighted, an unpublished branch shows **Publish**, and opening the Git view refreshes the remote counts. Fetch also prunes remote branches that were deleted.
+- Commit faster: with nothing staged the button becomes **Commit all**, **Commit & push** does both in one step, Ctrl+Enter commits from the message box, and double-clicking a changed file stages or unstages it. The selected file and the file list stay in place while Git works.
+- Open HTML and Markdown rendered: `.html` and `.md` files now open as the finished page in a normal editor tab that refreshes when the file changes, including files that a chat, a link or search results open as text. This is on by default and sets VS Code editor associations for these file types once; turn it off with **Open HTML and Markdown rendered** in **Features**. **Chat Atlas: Open Rendered** does the same for one file from the Explorer menu or the editor title bar.
+- Resolve conflicts in the Git view: a pull that hits conflicts now pauses instead of undoing itself. The status strip shows **Merge in progress** or **Rebase in progress** with **Continue** and **Abort**; each conflicted file offers **Keep mine**, **Take incoming**, **Open file** and **Mark resolved**.
+- Stash and pull: when incoming commits change a file you edited, the message offers **Stash and pull**, which sets your changes aside, pulls, and puts them back. If the pull cannot finish, your changes are put back first.
+- Stage with checkboxes: every changed file has a box showing whether it is staged; a dash means only part of it is. **Open file** opens the selected changed file in the editor.
+- See recent chats in the sidebar: each project lists its four most recently active chats, one click from opening. The **Subfolders** sidebar view, its Features switch and the per-chat subfolder choice are removed.
+- Follow links in rendered HTML: links to other local pages load in the same tab, and web links open in your browser.
+
 ## 0.1.61 - 30 November 2026
 
 - Understand a file, not only its dependencies: selecting a file in **Architecture** shows the comment at its top, its role, which files and folders use it, its tests, its last three commits and its most complex functions. Each dependency link names the functions it imports, or "whole module". **What this file offers to others** lists each export with the files that use it, and **Where to start reading** walks through the file's main functions and then the helpers each one uses, with a link to each line. Choose **Refresh analysis** once so existing snapshots record import names.

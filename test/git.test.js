@@ -237,22 +237,57 @@ test('Git synchronization reports HEAD and divergence and uses explicit upstream
   git(b,'commit','--allow-empty','-m','Remote work');git(b,'push');
   await runGitOperation(a,'fetch');repo=await readGitDashboard(a);assert.deepEqual(repo.tracking,[0,1]);
   await fs.writeFile(path.join(a,'dirty.txt'),'keep me');
-  await assert.rejects(runGitOperation(a,'pull',repo.head,repo.branch),/Commit or stash/);assert.equal(await fs.readFile(path.join(a,'dirty.txt'),'utf8'),'keep me');await fs.unlink(path.join(a,'dirty.txt'));
-  await runGitOperation(a,'pull',repo.head,repo.branch);assert.equal(git(a,'rev-parse','HEAD'),git(b,'rev-parse','HEAD'));
+  // Local changes and a stale HEAD no longer block a fast-forward pull.
+  assert.match(await runGitOperation(a,'pull','0'.repeat(40),repo.branch),/1 commit from origin\/main/);assert.equal(await fs.readFile(path.join(a,'dirty.txt'),'utf8'),'keep me');await fs.unlink(path.join(a,'dirty.txt'));
+  assert.equal(git(a,'rev-parse','HEAD'),git(b,'rev-parse','HEAD'));repo=await readGitDashboard(a);
+  assert.match(await runGitOperation(a,'pull',repo.head,repo.branch),/Already up to date/);
+  await assert.rejects(runGitOperation(a,'pull',repo.head,'other'),/HEAD changed/);
   git(a,'commit','--allow-empty','-m','Local work');repo=await readGitDashboard(a);assert.deepEqual(repo.tracking,[1,0]);
   await assert.rejects(runGitOperation(a,'push','0'.repeat(40),'main'),/HEAD changed/);
   await assert.rejects(runGitOperation(a,'push',repo.head,'other'),/HEAD changed/);
   await runGitOperation(a,'push',repo.head,repo.branch);assert.equal(git(root,'--git-dir',remote,'rev-parse','main'),repo.head);
   git(b,'pull','--ff-only');git(b,'commit','--allow-empty','-m','Other work');git(b,'push');git(a,'commit','--allow-empty','-m','Diverged');
-  await runGitOperation(a,'fetch');repo=await readGitDashboard(a);assert.deepEqual(repo.tracking,[1,1]);
-  await assert.rejects(runGitOperation(a,'pull',repo.head,repo.branch));assert.equal(git(a,'rev-parse','HEAD'),repo.head);
-  await assert.rejects(runGitOperation(a,'push',repo.head,repo.branch));
+  // Operations on one repository queue instead of failing each other.
+  await Promise.all([runGitOperation(a,'fetch'),runGitOperation(a,'fetch')]);repo=await readGitDashboard(a);assert.deepEqual(repo.tracking,[1,1]);
+  await assert.rejects(runGitOperation(a,'push',repo.head,repo.branch),/Pull first/);
   const focus=await readGitDashboard(a,'refs/remotes/origin/main');assert.deepEqual(focus.comparison,[1,1]);
+  assert.match(await runGitOperation(a,'pull',repo.head,repo.branch),/merged with your 1 commit/);repo=await readGitDashboard(a);assert.deepEqual(repo.tracking,[2,0]);
+  await runGitOperation(a,'push',repo.head,repo.branch);
+  // Stash and pull: an edit to a file the incoming commit also changes is set aside and put back.
+  await fs.writeFile(path.join(a,'g.txt'),'1\n2\n3\n4\n5\n');git(a,'add','.');git(a,'commit','-m','Lines');git(a,'push');
+  git(b,'pull','--ff-only');await fs.writeFile(path.join(b,'g.txt'),'one\n2\n3\n4\n5\n');git(b,'commit','-am','Remote line');git(b,'push');
+  await fs.writeFile(path.join(a,'g.txt'),'1\n2\n3\n4\nfive\n');repo=await readGitDashboard(a);
+  await assert.rejects(runGitOperation(a,'pull',repo.head,repo.branch),error=>error.autostash===true&&/files you edited \(g\.txt\).*Stash and pull/.test(error.message));
+  assert.match(await runGitOperation(a,'pull',repo.head,repo.branch,{autostash:true}),/1 commit from origin\/main\. Your local changes are back in place/);
+  assert.equal((await fs.readFile(path.join(a,'g.txt'),'utf8')).replace(/\r/g,''),'one\n2\n3\n4\nfive\n');assert.equal(git(a,'stash','list'),'');git(a,'checkout','--','g.txt');
+  // Conflicts pause the pull; the files are resolved and the merge continued or aborted from here.
+  await fs.writeFile(path.join(b,'f.txt'),'remote\n');git(b,'add','.');git(b,'commit','-m','Remote file');git(b,'push');
+  await fs.writeFile(path.join(a,'f.txt'),'local\n');git(a,'add','.');git(a,'commit','-m','Local file');repo=await readGitDashboard(a);const before=repo.head;
+  assert.match(await runGitOperation(a,'pull',repo.head,repo.branch),/Pull paused: 1 file in conflict/);repo=await readGitDashboard(a);assert.equal(repo.operation,'merge');
+  await assert.rejects(runGitOperation(a,'pull',repo.head,repo.branch),/Finish or abort the merge/);
+  await assert.rejects(runGitOperation(a,'continue',repo.head,repo.branch),/1 file still in conflict/);
+  await assert.rejects(runGitOperation(a,'resolve',repo.head,repo.branch,{file:'g.txt',side:'mine'}),/no longer in conflict/);
+  assert.match(await runGitOperation(a,'abort',repo.head,repo.branch),/Merge aborted/);repo=await readGitDashboard(a);
+  assert.equal(repo.head,before);assert.equal(repo.operation,'');assert.equal(git(a,'status','--porcelain'),'');
+  await runGitOperation(a,'pull',repo.head,repo.branch);repo=await readGitDashboard(a);
+  assert.match(await runGitOperation(a,'resolve',repo.head,repo.branch,{file:'f.txt',side:'mine'}),/kept your version/);assert.equal((await fs.readFile(path.join(a,'f.txt'),'utf8')).replace(/\r/g,''),'local\n');
+  repo=await readGitDashboard(a);assert.match(await runGitOperation(a,'continue',repo.head,repo.branch),/Merge complete/);
+  repo=await readGitDashboard(a);assert.equal(repo.operation,'');assert.equal(repo.tracking[1],0);assert.equal(git(a,'status','--porcelain'),'');await runGitOperation(a,'push',repo.head,repo.branch);
+  // In a rebase Git swaps its ours/theirs; "mine" must still mean the local commit.
+  git(b,'pull','--ff-only');await fs.writeFile(path.join(b,'f.txt'),'remote2\n');git(b,'commit','-am','Remote again');git(b,'push');
+  await fs.writeFile(path.join(a,'f.txt'),'local2\n');git(a,'commit','-am','Local again');git(a,'config','pull.rebase','true');repo=await readGitDashboard(a);
+  assert.match(await runGitOperation(a,'pull',repo.head,repo.branch),/Pull paused/);repo=await readGitDashboard(a);assert.equal(repo.operation,'rebase');
+  await runGitOperation(a,'resolve',repo.head,repo.branch,{file:'f.txt',side:'mine'});assert.equal((await fs.readFile(path.join(a,'f.txt'),'utf8')).replace(/\r/g,''),'local2\n');
+  repo=await readGitDashboard(a);assert.match(await runGitOperation(a,'continue',repo.head,repo.branch),/Rebase complete/);
+  repo=await readGitDashboard(a);assert.equal(repo.branch,'main');assert.deepEqual(repo.tracking,[1,0]);assert.equal(git(a,'status','--porcelain'),'');git(a,'config','pull.rebase','false');
   git(a,'checkout','--detach');await assert.rejects(runGitOperation(a,'push',repo.head,'Detached HEAD'),/Check out/);
   git(a,'checkout','-b','no-upstream');repo=await readGitDashboard(a);await assert.rejects(runGitOperation(a,'push',repo.head,repo.branch),/upstream/);
   await runGitOperation(a,'push',repo.head,repo.branch,{remote:'origin'});
   assert.equal((await readGitDashboard(a)).upstream,'origin/no-upstream');
   assert.equal(git(root,'--git-dir',remote,'rev-parse','no-upstream'),repo.head);
+  await fs.writeFile(path.join(a,'all.txt'),'all\n');repo=await readGitDashboard(a);
+  assert.match(await runGitOperation(a,'commit',repo.head,repo.branch,{message:'Everything',all:true,push:true,indexVersion:repo.indexVersion}),/Commit complete\. Push complete/);
+  assert.equal(git(a,'status','--porcelain'),'');assert.equal(git(root,'--git-dir',remote,'rev-parse','no-upstream'),git(a,'rev-parse','HEAD'));
   await assert.rejects(runGitOperation(a,'reset'),/Invalid/);
   git(a,'remote','remove','origin');await assert.rejects(runGitOperation(a,'fetch'),/No remote/);
 });

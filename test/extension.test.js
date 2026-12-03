@@ -55,6 +55,7 @@ async function extensionHarness(t, stored = {}, sessions = []) {
       },
       registerUriHandler: handler => { uriHandler = handler; return { dispose() {} }; },
       registerWebviewPanelSerializer: () => ({ dispose() {} }),
+      registerCustomEditorProvider: () => ({ dispose() {} }),
       showErrorMessage: text => errors.push(text),
       showInformationMessage: async (...args) => { infoMessages.push(args); return infoChoice; },
       showInputBox: async options => { pickerCalls.push(options); return inputValue; },
@@ -89,7 +90,7 @@ async function extensionHarness(t, stored = {}, sessions = []) {
       } };
       if (name === 'node:fs') return { watch: (root, options, callback) => { const watcher = { root, options, callback, on() {}, close() { this.closed = true; } }; watchers.push(watcher); return watcher; } };
       if (name === './providers') return { openNativeSession: async (_, session) => { chats.push(['native', session]); return true; }, openNewProjectChat: (...args) => chats.push(args.slice(1, 3)) };
-      if (['./chat-files', './explorer-menu'].includes(name)) return require('../src/' + name.slice(2));
+      if (['./chat-files', './explorer-menu', './rendered'].includes(name)) return require('../src/' + name.slice(2));
       if (name === './git') return require('../src/git');
       if (name === '../media/projects') return projects;
       return require(name);
@@ -363,6 +364,9 @@ test('Git host forwards staged commits and opens only a host-derived Azure PR fo
   assert.match((await operation('stage',{files:['file.txt']})).message,/staged/);
   assert.match((await operation('commit',{message:'Commit from webview'})).message,/Commit complete/);
   assert.equal(git('log','-1','--format=%s'),'Commit from webview');
+  await fs.writeFile(path.join(h.folder,'second.txt'),'unstaged');
+  assert.match((await operation('commit',{message:'Commit all from webview',all:true})).message,/All changes were committed/);
+  assert.equal(git('status','--porcelain'),'');
   git('remote','add','origin','https://dev.azure.com/example/project/_git/repo');git('update-ref','refs/remotes/origin/feature',git('rev-parse','HEAD'));
   const reply=await operation('createPr',{remote:'origin',url:'https://evil.invalid'});
   assert.equal(reply.requestId,100);assert.match(reply.message,/Azure PR form opened/);

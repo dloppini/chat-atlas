@@ -6,6 +6,7 @@ const { configureExplorerMenu } = require('./explorer-menu');
 const { watch } = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const { registerRendered } = require('./rendered');
 const { readGitDashboard, readGitDiff, runGitOperation, readOnlyGit, readGitStatusCodes, readCurrentBranch, readBehindMain } = require('./git');
 const { createEngineering } = require('./engineering');
 const { agentGuidance } = require('./mcp');
@@ -138,9 +139,10 @@ function activate(context) {
     try { claudeOn = !!JSON.parse(claude || '{}').mcpServers?.['chat-atlas']; } catch { /* Unreadable config counts as not connected. */ }
     return { claude: claudeOn, codex: /^\[mcp_servers\.("?)chat-atlas\1\]/m.test(await read(path.join(settings().codexHome, 'config.toml'))) };
   }
+  const rendered = registerRendered(vscode, context);
   async function sendFeatures() {
     const c = vscode.workspace.getConfiguration('chatAtlas');
-    post({ type: 'features', features: { mcp: vscode.env.remoteName ? null : await mcpStatus(), highlightActiveFiles: c.get('highlightActiveFiles', false), checkBehindMain: c.get('checkBehindMain', true),
+    post({ type: 'features', features: { mcp: vscode.env.remoteName ? null : await mcpStatus(), highlightActiveFiles: c.get('highlightActiveFiles', false), checkBehindMain: c.get('checkBehindMain', true), renderedFiles: rendered.enabled(),
       notifications: c.get('notifications', 'questions'), claudeTerminal: c.get('claudeTileAction') === 'terminal' } });
   }
   const featureSettings = { highlightActiveFiles: [true, false], checkBehindMain: [true, false], notifications: ['off', 'questions', 'all'], claudeTileAction: ['chatWindow', 'terminal'] };
@@ -342,6 +344,10 @@ function activate(context) {
     let root;
     try { root = (await readOnlyGit(project.cwd, ['rev-parse', '--show-toplevel'])).trim(); } catch { return; }
     if (gitWatchProject !== projectKey) return;
+    // Opening the Git view refreshes the remote counts (at most every 2 minutes); the watcher below then reports the moved refs.
+    if (vscode.workspace.getConfiguration('chatAtlas').get('checkBehindMain', true) && Date.now() - (fetchedAt.get(project.cwd) || 0) > 120000) {
+      fetchedAt.set(project.cwd, Date.now()); void readBehindMain(project.cwd, true);
+    }
     // A repository at the home folder or a drive root would watch the whole profile; refresh it manually instead.
     const fromRoot = path.relative(path.resolve(root), os.homedir());
     if (!fromRoot || (!fromRoot.startsWith('..') && !path.isAbsolute(fromRoot))) return;
@@ -499,6 +505,7 @@ function activate(context) {
         return;
       }
       if (m.type === 'setFeature') {
+        if (m.key === 'renderedFiles' && typeof m.value === 'boolean') { await rendered.setEnabled(m.value); await sendFeatures(); return; }
         if (!Object.hasOwn(featureSettings, m.key) || !featureSettings[m.key].includes(m.value)) return;
         await vscode.workspace.getConfiguration('chatAtlas').update(m.key, m.value, vscode.ConfigurationTarget.Global);
         await sendFeatures(); return;
@@ -571,6 +578,17 @@ function activate(context) {
         return;
       }
       if (m.type === 'gitWatch') { void watchGit(m.projectKey); return; }
+      if (m.type === 'gitOpenFile') {
+        // Opens a changed file in the editor, where VS Code offers its own conflict tools. Only paths inside the repository are accepted.
+        const project = catalog().find(item => item.key === m.projectKey);
+        if (!project?.cwd || typeof m.file !== 'string') return;
+        try {
+          const root = (await readOnlyGit(project.cwd, ['rev-parse', '--show-toplevel'])).trim(), target = path.resolve(root, m.file), inside = path.relative(root, target);
+          if (!inside || inside.startsWith('..') || path.isAbsolute(inside)) return;
+          await rendered.openText(vscode.Uri.file(target));
+        } catch (error) { post({ type: 'notice', text: 'Could not open the file: ' + error.message }); }
+        return;
+      }
       if (m.type === 'gitDashboard' || m.type === 'gitDiff' || m.type === 'gitOperation') {
         try {
           const project = catalog().find(item => item.key === m.projectKey);
@@ -578,7 +596,7 @@ function activate(context) {
           const cwd = await validateProjectFolder(project.cwd, true);
           if (m.type === 'gitOperation') {
             if (vscode.workspace.isTrusted !== true) throw new Error('Trust this workspace before running Git operations.');
-            const result = await runGitOperation(cwd, m.action, m.head, m.branch, { files: m.files, message: m.message, indexVersion: m.indexVersion, remote: m.remote });
+            const result = await runGitOperation(cwd, m.action, m.head, m.branch, { files: m.files, message: m.message, indexVersion: m.indexVersion, remote: m.remote, all: m.all, push: m.push, file: m.file, side: m.side, autostash: m.autostash });
             let message = result;
             if (m.action === 'createPr') {
               if (!await vscode.env.openExternal(vscode.Uri.parse(result.url))) throw new Error('Could not open Azure DevOps. Check your default browser and try again.');
@@ -588,7 +606,7 @@ function activate(context) {
           }
           post({ type: m.type, projectKey: m.projectKey, requestId: m.requestId, ...(m.type === 'gitDiff' ? { diff: await readGitDiff(cwd, m) } : { dashboard: await readGitDashboard(cwd, m.focusRef) }) });
         } catch (error) {
-          post({ type: m.type, projectKey: m.projectKey, requestId: m.requestId, error: error.message });
+          post({ type: m.type, projectKey: m.projectKey, requestId: m.requestId, error: error.message, autostash: error.autostash === true });
         }
         return;
       }
@@ -749,7 +767,7 @@ function activate(context) {
     if (e.affectsConfiguration('chatAtlas.theme')) sendTheme();
     if (e.affectsConfiguration('chatAtlas.highlightActiveFiles')) updateHighlight();
     if (e.affectsConfiguration('chatAtlas.modelPricing')) publish();
-    if (['highlightActiveFiles', 'checkBehindMain', 'notifications', 'claudeTileAction', 'claudeHome', 'codexHome'].some(key => e.affectsConfiguration(`chatAtlas.${key}`))) void sendFeatures();
+    if (['highlightActiveFiles', 'checkBehindMain', 'notifications', 'claudeTileAction', 'claudeHome', 'codexHome'].some(key => e.affectsConfiguration(`chatAtlas.${key}`)) || e.affectsConfiguration('workbench.editorAssociations')) void sendFeatures();
   }));
   if (highlight()) updateHighlight();
   context.subscriptions.push(vscode.window.registerUriHandler({

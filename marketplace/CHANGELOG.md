@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.62 - 3 December 2026
+
+- Pull works in more situations: local changes no longer block it, a Pull or Push started during the background fetch waits instead of being refused, and diverged branches are merged (or rebased when `pull.rebase` says so).
+- Resolve conflicts in the Git view: a conflicting pull pauses with **Continue** and **Abort**, and each conflicted file offers **Keep mine**, **Take incoming**, **Open file** and **Mark resolved**.
+- **Stash and pull** sets edited files aside when incoming commits change them, then puts them back.
+- Fetch, Pull and Push that you start may open your Git sign-in window when a token has expired.
+- **Pull** and **Push** show pending commit counts and highlight the next step; an unpublished branch shows **Publish**. Fetch prunes deleted remote branches.
+- Commit faster: **Commit all** when nothing is staged, **Commit & push** in one step, Ctrl+Enter from the message box, staging checkboxes, and double-click to stage or unstage.
+- Each project in the sidebar lists its four most recently active chats. The Subfolders view is removed.
+- `.html` and `.md` files open rendered by default, including files opened from a chat, a link or search results. Turn it off with **Open HTML and Markdown rendered** in **Features**, or run **Chat Atlas: Open Rendered** for one file. Local links load in the same tab.
+
 ## 0.1.61 - 30 November 2026
 
 - Understand a file in **Architecture**: its top comment, role, users, tests, recent commits and most complex functions; the functions each import takes; each export with the files that use it; and where to start reading. Choose **Refresh analysis** once to record import names.

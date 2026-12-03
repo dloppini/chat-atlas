@@ -6,7 +6,6 @@ const { demo } = require('./demo');
 const bridge = `const initial=${JSON.stringify(demo()).replaceAll('<', '\\u003c')};
 let board=JSON.parse(localStorage.getItem('atlasDemoData')||'null')||initial;
 let sidebarPreferences=JSON.parse(localStorage.getItem('atlasDemoSidebar')||'null')||{projectSort:'alphabetical',projectOrder:[],hiddenProjects:[]};
-if(new URLSearchParams(location.search).has('subfolders')) sidebarPreferences.showSubfolders=true;
 let demoChanges=[{code:' M',file:'media/board.js'},{code:' M',file:'src/git.js'},{code:'??',file:'notes.txt'}];
 function demoGitDashboard(dashboard, focusRef) {
   dashboard.changes=demoChanges;dashboard.indexVersion='demo-index';dashboard.azureRemotes=[{name:'origin',url:'https://dev.azure.com/example/project/_git/repo'}];
@@ -17,7 +16,7 @@ function demoGitDashboard(dashboard, focusRef) {
   return dashboard;
 }
 window.atlasMessages=[];
-const demoFeatures={mcp:{claude:true,codex:false},highlightActiveFiles:false,checkBehindMain:true,notifications:'questions',claudeTerminal:false};
+const demoFeatures={mcp:{claude:true,codex:false},highlightActiveFiles:false,checkBehindMain:true,renderedFiles:false,notifications:'questions',claudeTerminal:false};
 window.atlasPreview={getState:()=>JSON.parse(localStorage.getItem('atlasDemoUi')||'null'),setState:s=>localStorage.setItem('atlasDemoUi',JSON.stringify(s)),postMessage:m=>{
   window.atlasMessages.push(m);
   if(m.type==='ready'||m.type==='setFeature'||m.type==='registerMcp'){
@@ -41,7 +40,7 @@ window.atlasPreview={getState:()=>JSON.parse(localStorage.getItem('atlasDemoUi')
   if(m.type==='gitOperation'){setTimeout(()=>{
     if(m.action==='stage')demoChanges=demoChanges.map(c=>m.files.includes(c.file)?{...c,code:c.code==='??'?'A ':'M '}:c);
     if(m.action==='unstage')demoChanges=demoChanges.map(c=>m.files.includes(c.file)?{...c,code:c.code==='A '?'??':' M'}:c);
-    if(m.action==='commit')demoChanges=demoChanges.filter(c=>c.code[0]===' '||c.code[0]==='?');
+    if(m.action==='commit')demoChanges=m.all?[]:demoChanges.filter(c=>c.code[0]===' '||c.code[0]==='?');
     window.postMessage({type:'gitOperation',projectKey:m.projectKey,requestId:m.requestId,message:m.action==='createPr'?'Demo: Azure PR form would open in your browser.':'Demo: '+m.action+' completed; no real repository was changed.'});
   },200);return;}
   if(m.type==='gitDashboard')setTimeout(()=>window.postMessage({type:'gitDashboard',projectKey:m.projectKey,requestId:m.requestId,dashboard:demoGitDashboard({"root": "Demo repository (fictional)", "branch": "main", "branches": "* main\\n  feature/git-dashboard\\n  remotes/origin/main", "changes": [{"code": " M", "file": "media/board.js"}], "commits": [{"hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "parents": ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccccccccccccccccccc"], "subject": "Merge repository browser", "author": "Demo author", "date": "2026-11-14T10:00:00Z", "refs": "HEAD -> main"}, {"hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "parents": ["dddddddddddddddddddddddddddddddddddddddd"], "subject": "Improve conversation navigation", "author": "Demo author", "date": "2026-11-14T10:00:00Z", "refs": ""}, {"hash": "cccccccccccccccccccccccccccccccccccccccc", "parents": ["dddddddddddddddddddddddddddddddddddddddd"], "subject": "Add Git diff inspector", "author": "Demo author", "date": "2026-11-14T10:00:00Z", "refs": "feature/git-dashboard"}, {"hash": "dddddddddddddddddddddddddddddddddddddddd", "parents": [], "subject": "Initial project", "author": "Demo author", "date": "2026-11-14T10:00:00Z", "refs": ""}]},m.focusRef)}),80);

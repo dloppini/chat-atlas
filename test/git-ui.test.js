@@ -32,3 +32,19 @@ test('Changed files tree lists folders first, merges single-child chains and hid
   assert.deepEqual(shape(rows(files, new Set(['src/engineering/graph']))), ['0:media/1', '1:board.js', '0:src/3', '1:engineering/graph/2', '1:git.js', '0:README.md']);
   assert.equal(rows(files, new Set()).find(row => row.name === 'layout.js').file, 'src/engineering/graph/layout.js');
 });
+
+test('Rendered HTML resolves relative assets from the file folder and keeps the page styles last', () => {
+  const { withBase } = require('../src/rendered');
+  const page = withBase('<html><head lang="en"><link rel="stylesheet" href="site.css"></head><body></body></html>', 'https://webview.test/folder');
+  assert.ok(page.indexOf('<base href="https://webview.test/folder/">') > page.indexOf('<head lang="en">'));
+  assert.ok(page.indexOf('<base') < page.indexOf('site.css') && page.indexOf('<style>') < page.indexOf('site.css'));
+  assert.ok(withBase('<p>Fragment</p>', 'https://webview.test/folder/').startsWith('<base href="https://webview.test/folder/">'));
+});
+
+test('An HTML or Markdown text tab stays as text only when the user chose text', () => {
+  const { keepsText } = require('../src/rendered');
+  const fresh = { sinceRenderedClosed: Infinity, renderedOpen: false };
+  assert.equal(keepsText(fresh), false, 'A chat opening the file is swapped to the rendered page');
+  assert.equal(keepsText({ ...fresh, sinceRenderedClosed: 300 }), true, 'Reopen Editor With Text Editor');
+  assert.equal(keepsText({ ...fresh, renderedOpen: true }), true);
+});

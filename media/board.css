@@ -10,7 +10,7 @@
 .nav .project-label{flex:1;min-width:0;text-align:left}.nav .project-label .project-name{display:block;margin:0;font-size:inherit;color:inherit}.nav .project-label .project-path{display:block;margin:4px 0 0;color:var(--muted);font-size:9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.nav .project-count{flex-shrink:0}
 .app>main{container-type:inline-size;container-name:board-space}.board:not(.timeline):not(.focused){grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr))}@container board-space (min-width:720px){.board:not(.timeline):not(.focused){grid-template-columns:repeat(3,minmax(0,1fr))}}
 .project-entry{display:flex;align-items:center;gap:2px;border-radius:6px;margin-bottom:4px}.project-entry .nav{flex:1;min-width:0;margin:0;padding-right:5px}.project-actions{display:flex;align-items:center;flex-shrink:0}.project-entry:hover .project-action,.project-entry:focus-within .project-action{opacity:1}.project-action:disabled{opacity:.15;cursor:default}.project-entry[draggable=true]{cursor:grab}.project-entry.drag-over{outline:1px dashed var(--accent)}.hidden-projects{font-size:10px;text-align:left;color:var(--muted);margin-top:5px}.hidden-project-row{display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--line)}.hidden-project-row .project-label{min-width:0;flex:1}.hidden-project-row .project-name,.hidden-project-row .project-path{display:block;overflow-wrap:anywhere}.hidden-project-row .project-path{font-size:10px;color:var(--muted);margin-top:5px}#hidden-project-list{max-height:50vh;overflow:auto}.brand-icon{flex-shrink:0}
-.subfolder-toggle[aria-pressed=true]{color:var(--text)}.subfolder-entry{margin-left:16px}.subfolder-entry .nav{margin:0 0 2px;padding:6px 7px;font-size:11px;color:var(--muted);min-width:0}.subfolder-entry .nav.active{color:var(--text)}.subfolder-arrow{flex-shrink:0;color:var(--accent)}.subfolder-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}.subfolder-entry .project-count{flex-shrink:0;margin-left:auto;color:var(--muted);font-size:10px}
+.project-chat{margin-left:16px}.project-chat .nav{margin:0 0 2px;padding:6px 7px;font-size:11px;color:var(--muted);min-width:0}.project-chat .nav.active{color:var(--text)}.project-chat-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}.project-chat .project-count{flex-shrink:0;margin-left:auto;color:var(--muted);font-size:10px}
 .manual-project-warning{color:var(--muted);font-size:11px;line-height:1.5;margin:4px 0 12px}.detail .manual-project-warning{overflow-wrap:anywhere}
 .card.running{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}.run-indicator{display:inline-flex;align-items:center;gap:4px;margin-left:auto;color:var(--accent);font-size:9px;white-space:nowrap}.run-indicator::before{content:'';display:inline-block;width:10px;height:10px;border:2px solid var(--accent);border-right-color:transparent;border-radius:50%;animation:atlas-spin .9s linear infinite}@keyframes atlas-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.run-indicator::before{animation:none;border-right-color:var(--accent)}}
 
@@ -239,9 +239,9 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .brand{gap:8px}.brand>span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .project-add{width:28px;height:28px;padding:0;font-size:18px;line-height:1;flex:none}
 .project-tools{margin:0 4px 10px;flex-wrap:wrap}
-.project-tools select,.subfolder-toggle{font-size:11px;padding:4px;color:var(--muted);min-height:28px}
+.project-tools select{font-size:11px;padding:4px;color:var(--muted);min-height:28px}
 .project-tools select{border-color:transparent;background:var(--panel)}
-.subfolder-toggle[aria-pressed=true]{color:var(--accent);background:var(--accent-soft)}
+
 .project-action{width:24px;height:28px;padding:0;color:var(--muted);font-size:14px}
 .nav{font-size:13px}
 .nav .project-name-row{margin:0}
@@ -362,7 +362,7 @@ header svg,.search svg{display:block;width:18px;height:18px;fill:none;stroke:cur
 }
 @media(pointer:coarse){
   .icon-button,#close-projects,.project-action,.project-add{width:44px;height:44px}
-  .card-bottom :is(button,label),.column-focus,.focus-item,.subfolder-toggle,.project-tools select,.sort-filter select,.project-location button,.done-filter,.search input,#new-topic,.project-entry .nav,.subfolder-entry .nav{min-height:44px}
+  .card-bottom :is(button,label),.column-focus,.focus-item,.project-tools select,.sort-filter select,.project-location button,.done-filter,.search input,#new-topic,.project-entry .nav,.project-chat .nav{min-height:44px}
   .card-bottom button{min-width:44px}
   .task-select,.section-select{width:24px;height:24px}
   .card-open{min-height:32px}
@@ -600,7 +600,7 @@ footer{border-top-color:var(--hairline);font-size:11px}
 .project-heading h2{font-size:11px;font-weight:600;color:var(--muted);letter-spacing:.02em}
 .project-tools{margin:18px 6px 8px}
 .project-heading h2{margin-right:auto}
-.subfolder-entry .nav{border-radius:6px}
+.project-chat .nav{border-radius:6px}
 
 /* Conversations: inset grouped lists and quiet cards */
 .card{border-color:var(--hairline);border-radius:var(--r-card);padding:12px 14px}
@@ -774,3 +774,20 @@ body[data-theme=system]:is(.vscode-high-contrast,.vscode-high-contrast-light) .g
 body[data-theme=system]:is(.vscode-high-contrast,.vscode-high-contrast-light) .feature-row.on{outline:1px solid var(--line)}
 @media(pointer:coarse){.feature-help{width:44px;height:44px}.feature-switch{width:44px;height:26px;border-radius:13px}.feature-knob{width:20px;height:20px}.feature-switch[aria-checked=true] .feature-knob{transform:translateX(18px)}.feature-choice,.features-head .quiet{min-height:44px}}
 #settings[aria-expanded=true]{background:var(--accent-soft);color:var(--accent)}
+.git-sync-actions .primary{width:auto;margin:0}
+.git-sync-count{margin-left:6px;font-weight:700;font-variant-numeric:tabular-nums}
+.git-operation-status.failed{color:var(--vscode-gitDecoration-deletedResourceForeground,#e28b8b)}
+.git-commit-actions{display:flex;gap:6px;align-items:flex-end;flex-shrink:0}
+@container board-space (max-width:600px){.git-commit-actions{flex-direction:column;align-items:stretch}}
+.git-file-row{position:relative}
+.git-file-row>button{width:100%}
+.git-files .git-file-row.checkable>button[data-diff-file]{padding-left:calc(34px + var(--depth,0) * 14px)}
+.git-file-check{position:absolute;z-index:1;top:0;bottom:0;left:calc(6px + var(--depth,0) * 14px);width:24px;display:grid;place-items:center;cursor:pointer}
+.git-file-check input{width:14px;height:14px;margin:0;accent-color:var(--accent);cursor:pointer}
+.git-conflict-state{color:var(--text);font-size:12px}
+.git-operation-actions{display:flex;gap:6px;margin-left:auto}
+.git-position .git-operation-actions button{margin:0;width:auto;font-size:11px;padding:4px 9px;min-height:28px}
+.git-operation-status>button{margin-left:10px;font-size:11px;padding:4px 9px;min-height:28px}
+@media(pointer:coarse){.git-file-check{width:40px;left:calc(var(--depth,0) * 14px)}.git-files .git-file-row.checkable>button[data-diff-file]{padding-left:calc(44px + var(--depth,0) * 14px)}.git-file-check input{width:18px;height:18px}.git-position .git-operation-actions button,.git-operation-status>button{min-height:44px}}
+@media(pointer:fine){.project-chat .nav{min-height:26px;padding-block:4px}}
+.project-chat:has(+ .project-entry){margin-bottom:6px}

@@ -79,7 +79,7 @@ function azureRepositoryUrl(remote) {
 async function readGitDashboard(cwd, focusRef = '') {
   const root = (await run(cwd, ['rev-parse', '--show-toplevel'])).trim();
   // Each Git spawn costs ~100 ms on Windows, so independent reads share one parallel round.
-  const [branch, branches, status, refs, head, remoteList, trackingCount, version] = await Promise.all([
+  const [branch, branches, status, refs, head, remoteList, trackingCount, version, gitDir] = await Promise.all([
     run(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => 'Detached HEAD'),
     run(root, ['branch', '--all', '--no-color']),
     run(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all']),
@@ -88,8 +88,12 @@ async function readGitDashboard(cwd, focusRef = '') {
     // Same push URLs as `remote get-url --push --all` (pushInsteadOf applied), for every remote in one call.
     run(root, ['remote', '-v']),
     run(root, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}']).then(s => s.trim().split(/\s+/).map(Number)).catch(() => null),
-    indexVersion(root)
+    indexVersion(root),
+    run(root, ['rev-parse', '--absolute-git-dir']).then(s => s.trim())
   ]);
+  // A merge, rebase or cherry-pick that stopped part-way; the view offers Continue and Abort for it.
+  const inProgress = name => require('node:fs').existsSync(require('node:path').join(gitDir, name));
+  const operation = inProgress('rebase-merge') || inProgress('rebase-apply') ? 'rebase' : inProgress('MERGE_HEAD') ? 'merge' : inProgress('CHERRY_PICK_HEAD') ? 'cherry-pick' : '';
   const branchRefs = refs.trim().split('\n').filter(Boolean).map(line => {
     const [ref, hash, upstream, remote, remoteRef] = line.split('\0');
     return { ref, hash, upstream, remote, remoteRef, name: ref.replace(/^refs\/heads\//, '').replace(/^refs\/remotes\//, 'remotes/') };
@@ -118,7 +122,7 @@ async function readGitDashboard(cwd, focusRef = '') {
     const [hash, parents, subject, author, date, refs] = line.split('\0');
     return { hash, parents: parents.split(' ').filter(Boolean), subject, author, date, refs };
   });
-  return { head, remotes, azureRemotes, indexVersion: version, upstream, tracking, comparison, root, branch: branch.trim(), branches: branches.trimEnd(), changes, graph, commits, branchRefs, focusRef };
+  return { head, operation, remotes, azureRemotes, indexVersion: version, upstream, tracking, comparison, root, branch: branch.trim(), branches: branches.trimEnd(), changes, graph, commits, branchRefs, focusRef };
 }
 function parseGitChanges(status) {
   const changes = [], entries = status.split('\0');
@@ -187,28 +191,95 @@ async function readGitDiff(cwd, selection) {
   const truncated = patch.length > 512 * 1024;
   return { ...comparison, patch: patch.slice(0, 512 * 1024), truncated };
 }
-const operations = new Set();
+// Per repository: the running operation's promise. Later operations wait their turn, so a background fetch never fails a Pull or Push.
+const operations = new Map();
+async function lockRepository(root) {
+  while (operations.has(root)) await operations.get(root);
+  let release;
+  operations.set(root, new Promise(resolve => { release = resolve; }));
+  return () => { operations.delete(root); release(); };
+}
+// Network operations the user started may open the credential manager's sign-in window; background reads never prompt.
+const interactive = { GCM_INTERACTIVE: 'Auto' };
+const commitCount = count => count + (count === 1 ? ' commit' : ' commits');
+// Puts the recovery step before Git's own wording for the failures users hit most.
+function explainGitFailure(error, action) {
+  const text = error.message;
+  const blocked = text.split('\n').filter(line => line.startsWith('\t')).map(line => line.trim()).join(', ');
+  const dirty = /would be overwritten|cannot (pull with )?rebase: (You have|Your index contains)/i.test(text);
+  const hint = dirty ? 'Pull stopped: ' + (/rebase/i.test(text) ? 'rebasing needs a clean working tree' : 'incoming commits change files you edited' + (blocked ? ' (' + blocked + ')' : '')) + '. Nothing was changed. Stash and pull sets your changes aside, pulls, and puts them back.'
+    : /Authentication failed|could not read (Username|Password)|Cannot prompt|terminal prompts disabled|Permission denied \(publickey|HTTP 40[13]/i.test(text) ? 'Sign-in to the remote failed. Run "git fetch" once in a terminal to sign in, then retry.'
+    : /Could not resolve host|unable to access|Could not read from remote|timed out/i.test(text) ? 'The remote could not be reached. Check your connection or VPN, then retry.'
+    : action === 'push' && /rejected|fetch first|non-fast-forward/i.test(text) ? 'Push rejected: the remote has commits you do not have. Pull first, then push.'
+    : '';
+  return hint ? Object.assign(new Error(/^Pull stopped/.test(hint) ? hint : hint + ' Git said: ' + text.split('\n')[0]), { code: error.code, autostash: dirty }) : error;
+}
+const unmerged = changes => changes.filter(change => /^(DD|AU|UD|UA|DU|AA|UU)$/.test(change.code));
+const files = count => count + (count === 1 ? ' file' : ' files');
 async function runGitOperation(cwd, action, expectedHead, expectedBranch, options = {}) {
-  if (!['fetch', 'pull', 'push', 'stage', 'unstage', 'commit', 'createPr'].includes(action)) throw new Error('Invalid Git action.');
+  if (!['fetch', 'pull', 'push', 'stage', 'unstage', 'commit', 'createPr', 'resolve', 'abort', 'continue'].includes(action)) throw new Error('Invalid Git action.');
   const root = (await run(cwd, ['rev-parse', '--show-toplevel'])).trim();
-  if (operations.has(root)) throw new Error('Another Git operation is running in this repository.');
-  operations.add(root);
+  const release = await lockRepository(root);
   try {
     const repo = await readGitDashboard(root);
+    const network = (args, failing = action) => run(root, args, 120000, interactive).catch(error => { throw explainGitFailure(error, failing); });
     if (action === 'fetch') {
       if (!repo.remotes.length) throw new Error('No remote configured. Add a remote in Git first.');
-      await run(root, ['fetch', '--all'], 120000); return 'Fetch complete. Remote references are updated.';
+      await network(['fetch', '--all', '--prune']); return 'Fetch complete. Remote references are updated.';
     }
-    if (repo.head !== expectedHead || repo.branch !== expectedBranch) throw new Error('HEAD changed. Refresh and review the current branch before retrying.');
+    // Pull only brings commits in, so a commit made since the last refresh does not block it; the branch must still match.
+    if (action !== 'pull' && repo.head !== expectedHead || repo.branch !== expectedBranch) throw new Error('HEAD changed. Refresh and review the current branch before retrying.');
+    const branch = repo.branchRefs.find(ref => ref.ref === 'refs/heads/' + repo.branch);
+    const push = async () => {
+      const ref = 'refs/heads/' + repo.branch;
+      if (!branch?.upstream) {
+        if (!repo.remotes.includes(options.remote)) throw new Error('No upstream configured. Select a remote to publish this branch.');
+        await network(['-c', 'push.followTags=false', '-c', 'remote.' + options.remote + '.mirror=false', 'push', '--no-force', '--set-upstream', '--', options.remote, ref + ':' + ref], 'push');
+        return 'Branch published: ' + repo.branch + ' / ' + options.remote + '.';
+      }
+      if (!repo.remotes.includes(branch.remote) || !branch.remoteRef?.startsWith('refs/heads/')) throw new Error('No remote upstream configured for this branch. Set its upstream in Git first.');
+      await network(['-c', 'push.followTags=false', '-c', 'remote.' + branch.remote + '.mirror=false', 'push', '--no-force', '--', branch.remote, ref + ':' + branch.remoteRef], 'push');
+      return 'Push complete: ' + repo.branch + ' / ' + branch.upstream + '.';
+    };
+    if (action === 'resolve') {
+      const change = unmerged(repo.changes).find(change => change.file === options.file);
+      if (!change || !['mine', 'incoming'].includes(options.side)) throw new Error('This file is no longer in conflict. Refresh and review it.');
+      // Git's "ours" is the branch being built on: your side in a merge, but the incoming side in a rebase or when a stash is put back.
+      const mineIsOurs = repo.operation === 'merge' || repo.operation === 'cherry-pick';
+      const target = ':(literal)' + change.file;
+      const kept = await run(root, ['checkout', (options.side === 'mine') === mineIsOurs ? '--ours' : '--theirs', '--', target])
+        .then(() => true, error => { if (/does not have (our|their) version/.test(error.message)) return false; throw error; });
+      await run(root, kept ? ['add', '--', target] : ['rm', '--quiet', '--force', '--', target]);
+      return change.file + (options.side === 'mine' ? ': kept your version' : ': took the incoming version') + (kept ? '.' : ', which deletes the file.');
+    }
+    if (action === 'abort' || action === 'continue') {
+      if (!repo.operation) throw new Error('No merge or rebase is in progress.');
+      const name = repo.operation[0].toUpperCase() + repo.operation.slice(1);
+      if (action === 'abort') { await run(root, [repo.operation, '--abort'], 120000); return name + ' aborted. The branch is back where it was.'; }
+      const left = unmerged(repo.changes).length;
+      if (left) throw new Error('Resolve the ' + files(left) + ' still in conflict first.');
+      try { await run(root, repo.operation === 'merge' ? ['commit', '--no-edit'] : ['-c', 'core.editor=true', repo.operation, '--continue'], 120000); }
+      catch (error) {
+        // A rebase replays one commit at a time, so the next one can stop on its own conflicts.
+        const next = await readGitDashboard(root);
+        if (!next.operation || !unmerged(next.changes).length) throw error;
+        return 'The next commit conflicts too: ' + files(unmerged(next.changes).length) + '. Resolve and continue again.';
+      }
+      return name + ' complete.';
+    }
     if (['stage', 'unstage', 'commit'].includes(action)) {
       if (options.indexVersion !== repo.indexVersion) throw new Error('Staged changes changed. Refresh and review them before retrying.');
       if (action === 'commit') {
         if (repo.branch === 'Detached HEAD') throw new Error('Check out a branch before committing.');
         if (typeof options.message !== 'string' || !options.message.trim() || options.message.length > 10000 || options.message.includes('\0')) throw new Error('Enter a commit message of 1 to 10,000 characters.');
         if ((await run(root, ['diff', '--name-only', '--diff-filter=U'])).trim()) throw new Error('Resolve and stage all conflicts before committing.');
+        if (options.all === true) await run(root, ['add', '--all']);
         if (!(await run(root, ['diff', '--cached', '--name-only'])).trim()) throw new Error('Stage at least one change before committing.');
         await run(root, ['commit', '-m', options.message.trim()], 120000);
-        return 'Commit complete. Only staged changes were committed.';
+        const done = options.all === true ? 'Commit complete. All changes were committed.' : 'Commit complete. Only staged changes were committed.';
+        if (options.push !== true) return done;
+        // The commit already exists, so a failed push is reported without failing the commit.
+        return push().then(pushed => 'Commit complete. ' + pushed, error => done + ' Push failed: ' + error.message);
       }
       if (!Array.isArray(options.files) || !options.files.length || options.files.length > 10000 || options.files.some(file => typeof file !== 'string')) throw new Error('Select changed files before staging or unstaging.');
       const paths = new Set();
@@ -220,33 +291,58 @@ async function runGitOperation(cwd, action, expectedHead, expectedBranch, option
         if (change.original && (action === 'unstage' && change.code[0] === 'R' || action === 'stage' && change.code[1] === 'R')) paths.add(change.original);
       }
       const args = action === 'stage' ? ['add', '--all'] : repo.head ? ['reset', '-q', 'HEAD'] : ['rm', '--cached', '--force', '--quiet'];
-      await run(root, [...args, '--', ...[...paths].map(file => `:(literal)${file}`)]);
+      await run(root, [...args, '--', ...[...paths].map(file => ':(literal)' + file)]);
       return action === 'stage' ? 'Selected changes staged.' : 'Selected changes unstaged. Working files are preserved.';
     }
     if (!repo.head || repo.branch === 'Detached HEAD') throw new Error('Check out a branch with a commit before pulling, pushing or creating a PR.');
-    const branch = repo.branchRefs.find(ref => ref.ref === 'refs/heads/' + repo.branch);
     if (action === 'createPr') {
       const remote = repo.azureRemotes.find(remote => remote.name === options.remote);
       if (!remote) throw new Error('Select an Azure DevOps Services remote.');
       const source = branch?.remote === remote.name ? branch.remoteRef?.replace(/^refs\/heads\//, '') : repo.branch;
-      const published = repo.branchRefs.find(ref => ref.ref === `refs/remotes/${remote.name}/${source}`);
-      if (!published || (await run(root, ['rev-list', '--count', `${published.hash}..${repo.head}`])).trim() !== '0') throw new Error('Push this branch to the selected Azure remote before creating a PR.');
-      return { url: `${remote.url}/pullrequestcreate?sourceRef=${encodeURIComponent(source)}` };
+      const published = repo.branchRefs.find(ref => ref.ref === 'refs/remotes/' + remote.name + '/' + source);
+      if (!published || (await run(root, ['rev-list', '--count', published.hash + '..' + repo.head])).trim() !== '0') throw new Error('Push this branch to the selected Azure remote before creating a PR.');
+      return { url: remote.url + '/pullrequestcreate?sourceRef=' + encodeURIComponent(source) };
     }
-    if (action === 'push' && !branch?.upstream) {
-      if (!repo.remotes.includes(options.remote)) throw new Error('No upstream configured. Select a remote to publish this branch.');
-      await run(root, ['-c', 'push.followTags=false', '-c', `remote.${options.remote}.mirror=false`, 'push', '--no-force', '--set-upstream', '--', options.remote, `${branch.ref}:${branch.ref}`], 120000);
-      return `Branch published: ${repo.branch} / ${options.remote}.`;
-    }
+    if (action === 'push') return await push();
     if (!branch?.upstream || !repo.remotes.includes(branch.remote) || !branch.remoteRef?.startsWith('refs/heads/')) throw new Error('No remote upstream configured for this branch. Set its upstream in Git first.');
-    if (action === 'pull') {
-      if (repo.changes.length) throw new Error('Commit or stash local changes before pulling.');
-      await run(root, ['pull', '--ff-only', '--no-rebase', '--no-autostash', '--', branch.remote, branch.remoteRef], 120000);
-    } else {
-      await run(root, ['-c', 'push.followTags=false', '-c', `remote.${branch.remote}.mirror=false`, 'push', '--no-force', '--', branch.remote, `${branch.ref}:${branch.remoteRef}`], 120000);
+    if (repo.operation || unmerged(repo.changes).length) throw new Error('Finish or abort the ' + (repo.operation || 'conflict resolution') + ' in progress before pulling.');
+    let paused = '';
+    const pull = async () => {
+      await network(['fetch', '--', branch.remote]);
+      const [ahead, behind] = (await run(root, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}'])).trim().split(/\s+/).map(Number);
+      if (!behind) return 'Already up to date with ' + branch.upstream + '.';
+      // Local edits stay in place: Git itself refuses, before changing anything, when an incoming commit touches an edited file.
+      if (!ahead) {
+        await run(root, ['merge', '--ff-only', '@{upstream}'], 120000).catch(error => { throw explainGitFailure(error, action); });
+        return 'Pull complete: ' + commitCount(behind) + ' from ' + branch.upstream + '.';
+      }
+      // Diverged: follow the user's pull.rebase setting, otherwise merge as plain "git pull" does.
+      const mode = (await run(root, ['config', '--get', 'pull.rebase']).catch(() => '')).trim();
+      const rebase = !!mode && mode !== 'false';
+      try { await run(root, rebase ? ['rebase', ...(mode === 'merges' ? ['--rebase-merges'] : []), '@{upstream}'] : ['merge', '--no-edit', '@{upstream}'], 120000); }
+      catch (error) {
+        // Conflicts leave the merge or rebase open; the view lists the files with Continue and Abort.
+        const stopped = await readGitDashboard(root);
+        if (!stopped.operation) throw explainGitFailure(error, action);
+        paused = stopped.operation;
+        return 'Pull paused: ' + files(unmerged(stopped.changes).length) + ' in conflict. Resolve them under Local changes, then Continue. Abort returns the branch to where it was.';
+      }
+      return 'Pull complete: ' + commitCount(behind) + ' from ' + branch.upstream + (rebase ? ' (your ' + commitCount(ahead) + ' rebased on top).' : ' merged with your ' + commitCount(ahead) + '.');
+    };
+    if (options.autostash !== true || !repo.changes.length) return await pull();
+    // Stash and pull: local changes step aside for the pull and come back afterwards; any failure puts them back first.
+    const restore = () => run(root, ['stash', 'pop', '--index']).catch(() => run(root, ['stash', 'pop']));
+    await run(root, ['stash', 'push', '--include-untracked', '--message', 'Chat Atlas: before pull']);
+    let message;
+    try { message = await pull(); }
+    catch (error) { await restore(); throw error; }
+    if (paused) {
+      await run(root, [paused, '--abort']); await restore();
+      throw new Error('Pull stopped: your commits and the incoming ones conflict. Commit your local changes first, then pull again to resolve the conflicts here. Nothing was changed.');
     }
-    return `${action === 'pull' ? 'Pull' : 'Push'} complete: ${repo.branch} / ${branch.upstream}.`;
-  } finally { operations.delete(root); }
+    return restore().then(() => message + ' Your local changes are back in place.',
+      () => message + ' Putting your local changes back hit conflicts: resolve them under Local changes. They also remain in the stash "Chat Atlas: before pull".');
+  } finally { release(); }
 }
 const readOnlyGit = (cwd, args, signal) => run(cwd, ['-c', 'core.fsmonitor=false', ...args], 15000, { GIT_NO_LAZY_FETCH: '1' }, signal);
 async function engineeringStatus(root, signal) {
@@ -310,10 +406,10 @@ async function readBehindMain(cwd, fetch) {
     const remotes = (await run(root, ['remote'])).split(/\r?\n/).filter(Boolean);
     const remote = remotes.includes('origin') ? 'origin' : remotes[0];
     if (!remote) return null;
-    // Holds the repository lock so a Pull or Push started meanwhile is refused cleanly instead of racing on remote refs.
+    // Holds the repository lock so a Pull or Push started meanwhile waits instead of racing on remote refs.
     if (fetch && !operations.has(root)) {
-      operations.add(root);
-      try { await run(root, ['fetch', '--quiet', '--no-tags', '--', remote], 60000).catch(() => {}); } finally { operations.delete(root); }
+      const release = await lockRepository(root);
+      try { await run(root, ['fetch', '--quiet', '--no-tags', '--', remote], 60000).catch(() => {}); } finally { release(); }
     }
     let base = (await run(root, ['symbolic-ref', '--quiet', '--short', `refs/remotes/${remote}/HEAD`]).catch(() => '')).trim();
     for (const name of base ? [] : ['main', 'master']) {

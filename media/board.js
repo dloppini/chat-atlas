@@ -10,10 +10,9 @@ let view = 'timeline', project = saved.project || '', provider = saved.provider 
 let cardSort = saved.cardSort === 'updated' ? 'updated' : 'created';
 const RECENT_MS = 2 * 60 * 60 * 1000;
 const sortTime = s => cardSort === 'updated' ? s.updatedAt || s.createdAt : s.createdAt;
-let subfolderFilter = typeof saved.subfolderFilter === 'string' ? saved.subfolderFilter : null;
 let gitOperation = null, gitOperationId = 0, gitOperationNotice = '';
 const gitCommitDrafts = new Map(Object.entries(saved.gitCommitDrafts || {}).filter(([,text]) => typeof text === 'string' && text.length <= 10000)), gitRemotes = new Map();
-let gitOperationFocus = '';
+let gitOperationFocus = '', gitOperationFailed = false, gitOperationRetry = false;
 let gitDiffId = 0, gitSelection = { mode: 'all' }, gitDiffResult = null;
 let gitAutoFit = saved.gitAutoFit !== false, gitHideHistory = saved.gitHideHistory === true, gitWrap = saved.gitWrap === true;
 let gitDiffScroll = { file: '', top: 0, left: 0, list: 0 };
@@ -45,7 +44,6 @@ let sidebarDrag = null;
 let projectSort = saved.projectSort === 'manual' ? 'manual' : 'alphabetical';
 let projectOrder = Array.isArray(saved.projectOrder) ? saved.projectOrder : [];
 let hiddenProjects = Array.isArray(saved.hiddenProjects) ? saved.hiddenProjects : [];
-let showSubfolders = saved.showSubfolders === true;
 let sidebarPreferencesLoaded = false;
 const columnScroll = new Map();
 const batchSelection = new Set();
@@ -82,6 +80,9 @@ function renderFeatures() {
     { id: 'behind', name: 'Behind-main alerts', on: f.checkBehindMain === true, state: f.checkBehindMain ? 'On' : 'Off',
       help: "Fetches each linked project's remote at most every 10 minutes and notifies you when your branch is behind the remote main branch. Only remote-tracking branches are updated; your files and branches are never changed.",
       toggle: on => setting('checkBehindMain', on) },
+    { id: 'rendered', name: 'Open HTML and Markdown rendered', on: f.renderedFiles === true, state: f.renderedFiles ? 'On' : 'Off',
+      help: 'On by default. Opens .html and .md files as the finished page instead of source text, in a normal editor tab that refreshes when the file changes. Files opened from a chat, a link or search results are switched to the rendered page too. To edit one, right-click its tab and choose Reopen Editor With, then Text Editor. Sets VS Code editor associations for these file types; turning it off removes them.',
+      toggle: on => setting('renderedFiles', on) },
     { id: 'notify', name: 'Chat notifications', on: !!f.notifications && f.notifications !== 'off', choice: f.notifications || 'questions',
       choices: [['off', 'Off'], ['questions', 'Questions'], ['all', 'Questions + finished']],
       help: 'Shows a VS Code notification with an Open chat button when a chat asks you a question, or also when a running task finishes. Detected from local transcripts; permission prompts are not recorded there.',
@@ -89,9 +90,6 @@ function renderFeatures() {
     { id: 'terminal', name: 'Open Claude in terminal', on: f.claudeTerminal === true, state: f.claudeTerminal ? 'Terminal' : 'Chat window',
       help: 'When on, Claude conversations, new Claude chats and handoffs open in an integrated terminal running the claude CLI. When off, they open in the Claude Code chat window.',
       toggle: on => setting('claudeTileAction', on ? 'terminal' : 'chatWindow') },
-    { id: 'subfolders', name: 'Subfolders in sidebar', on: showSubfolders, state: showSubfolders ? 'Shown' : 'Hidden',
-      help: 'Lists the subfolders where chats ran under each project in the sidebar, so you can filter the board to one subfolder.',
-      toggle: () => $('subfolder-toggle').click() }
   ].filter(Boolean);
   $('feature-list').replaceChildren(...rows.map(row => {
     const li = el('li', `feature-row${row.on ? ' on' : ''}`), label = `feature-${row.id}`, tip = `feature-${row.id}-help`;
@@ -126,8 +124,8 @@ function showNotice(message) {
     window.scrollTo({ ...pageScroll, behavior: 'instant' });
   }, 15000);
 }
-const persist = () => host.setState({ usageOpen, usageRange, engineeringOpen, engineeringView, engineeringPreferences: Object.fromEntries(engineeringPreferences), gitCommitDrafts:Object.fromEntries(gitCommitDrafts), gitAutoFit, gitHideHistory, gitWrap, gitDocked, gitDockHeight, themeMigrated, theme, gitBranchFocus, gitHeights, gitWidths, gitFileTree, gitCollapsed: [...gitCollapsed].slice(-300), view, cardSort, project, subfolderFilter, provider, query, showDone, selected, focusedGroup, sidebarHidden, sidebarWidth, projectSort, projectOrder, hiddenProjects, showSubfolders });
-const persistSidebar = () => { persist(); send({ type: 'sidebarPreferences', preferences: { projectSort, projectOrder, hiddenProjects, sidebarWidth, showSubfolders } }); };
+const persist = () => host.setState({ usageOpen, usageRange, engineeringOpen, engineeringView, engineeringPreferences: Object.fromEntries(engineeringPreferences), gitCommitDrafts:Object.fromEntries(gitCommitDrafts), gitAutoFit, gitHideHistory, gitWrap, gitDocked, gitDockHeight, themeMigrated, theme, gitBranchFocus, gitHeights, gitWidths, gitFileTree, gitCollapsed: [...gitCollapsed].slice(-300), view, cardSort, project, provider, query, showDone, selected, focusedGroup, sidebarHidden, sidebarWidth, projectSort, projectOrder, hiddenProjects });
+const persistSidebar = () => { persist(); send({ type: 'sidebarPreferences', preferences: { projectSort, projectOrder, hiddenProjects, sidebarWidth } }); };
 function sidebarBounds() { return { min: 180, max: Math.max(180, Math.min(520, window.innerWidth - 480)) }; }
 function applySidebarWidth() {
   const { min, max } = sidebarBounds();
@@ -157,9 +155,8 @@ function syncSidebar() {
   else toggle.removeAttribute('aria-haspopup');
   applySidebarWidth();
 }
-function chooseProject(key, folder = null) {
+function chooseProject(key) {
   project = key;
-  subfolderFilter = folder;
   if (drawer.open) drawer.close();
   persist();
   render();
@@ -219,7 +216,7 @@ function openProjectDialog(key = '', targetKey = '') {
 }
 function removeProject(key) {
   hiddenProjects = [...new Set([...hiddenProjects, key])];
-  if (project === key) { project = ''; subfolderFilter = null; }
+  if (project === key) project = '';
   persistSidebar(); render(); $('hidden-projects').focus();
 }
 function reorderProject(source, target, after = false) {
@@ -238,11 +235,22 @@ function requestGit(resetDiff = true, live = false) {
 function focusGitBranch(ref) {
   gitFocusPending = true; gitBranchFocus[project] = ref; persist(); requestGit(false); renderGit();
 }
+const gitConflicted = change => /^(DD|AU|UD|UA|DU|AA|UU)$/.test(change.code);
+const gitCommits = count => count + (count === 1 ? ' commit' : ' commits');
+// Remote that Publish, Create PR and Commit & push act on: the chosen one, else the branch's own, else the first.
+function gitTargetRemote(repo) {
+  const current = repo.branchRefs?.find(ref => ref.ref === 'refs/heads/' + repo.branch);
+  return repo.remotes?.includes(gitRemotes.get(project)) ? gitRemotes.get(project) : current?.remote || repo.remotes?.[0] || '';
+}
+function focusGitOperation() {
+  if (!gitOperationFocus) return;
+  ($(gitOperationFocus) || document.querySelector(`.git-sync-actions [data-action="${gitOperationFocus}"]`))?.focus({preventScroll:true});
+}
 function startGitOperation(action, options = {}) {
   if (gitOperation || !gitResult?.dashboard) return;
   const repo = gitResult.dashboard;
   gitOperation = { projectKey: project, requestId: ++gitOperationId, action, ...options };
-  gitOperationNotice = '';
+  gitOperationNotice = ''; gitOperationRetry = false;
   send({ type: 'gitOperation', ...gitOperation, head: repo.head, branch: repo.branch, indexVersion: repo.indexVersion }); renderGit();
 }
 function applyGitLayout() {
@@ -394,8 +402,8 @@ function renderGit(rebuild = true) {
   repoHead.append(el('h2', '', 'Git'), el('span', 'git-branch-name', repo.branch), el('span', 'git-root', repo.root));
   const layoutActions = el('div', 'git-layout-actions');
   const sync = el('div', 'git-sync-actions'); sync.setAttribute('role', 'group'); sync.setAttribute('aria-label', 'Repository synchronization');
-  const currentBranch = repo.branchRefs?.find(ref => ref.ref === 'refs/heads/' + repo.branch);
-  const remote = repo.remotes?.includes(gitRemotes.get(project)) ? gitRemotes.get(project) : currentBranch?.remote || repo.remotes?.[0] || '';
+  const remote = gitTargetRemote(repo), [ahead, behind] = repo.upstream && repo.tracking || [0, 0];
+  const conflicts = repo.changes.filter(gitConflicted).length, unfinished = repo.operation || (conflicts ? 'conflict resolution' : '');
   if (repo.remotes?.length > 1 && repo.azureRemotes?.length || repo.remotes?.length && !repo.upstream) {
     const label = el('label', 'git-remote', repo.upstream ? 'PR remote' : 'Remote'); const select = el('select'); select.name = 'git-remote';
     for (const name of repo.remotes) { const option = el('option', '', name); option.value = name; select.append(option); }
@@ -404,17 +412,24 @@ function renderGit(rebuild = true) {
     label.append(select); sync.append(label);
   }
   for (const action of ['fetch', 'pull', 'push']) {
-    const label = action[0].toUpperCase() + action.slice(1);
-    const reason = !repo.remotes?.length ? 'No remote configured' : action !== 'fetch' && (!repo.head || repo.branch === 'Detached HEAD') ? 'Check out a branch first' : action === 'pull' && !repo.upstream ? 'Push to publish this branch first' : action === 'pull' && repo.changes.length ? 'Commit or stash local changes first' : '';
-    const control = button(gitOperation?.action === action && gitOperation.projectKey === project ? label + '...' : label, 'quiet', () => startGitOperation(action, { remote }));
+    const publish = action === 'push' && !repo.upstream, label = publish ? 'Publish' : action[0].toUpperCase() + action.slice(1);
+    const reason = !repo.remotes?.length ? 'No remote configured' : action !== 'fetch' && (!repo.head || repo.branch === 'Detached HEAD') ? 'Check out a branch first' : action === 'pull' && !repo.upstream ? 'Publish this branch first' : action !== 'fetch' && unfinished ? `Finish or abort the ${unfinished} first` : '';
+    // Like Fork: each button carries its pending commit count, and the next useful step is the emphasized one.
+    const count = reason ? 0 : action === 'pull' ? behind : action === 'push' ? ahead : 0;
+    const next = !reason && (action === 'pull' ? behind > 0 : action === 'push' && (publish || ahead > 0 && !behind));
+    const control = button(gitOperation?.action === action && gitOperation.projectKey === project ? label + '...' : label, next ? 'primary' : 'quiet', () => startGitOperation(action, { remote }));
+    control.dataset.action = action;
+    if (count) control.append(el('span', 'git-sync-count', (action === 'pull' ? '↓' : '↑') + count));
     control.disabled = !!gitOperation || !!reason;
-    control.title = reason || (action === 'fetch' ? 'Fetch all configured remotes' : action === 'push' && !repo.upstream ? `Publish ${repo.branch} to ${remote} and set upstream` : label + (action === 'pull' ? ' fast-forward from ' : ' to ') + repo.upstream);
+    control.title = reason || (action === 'fetch' ? 'Fetch all remotes and prune deleted remote branches' : publish ? `Publish ${repo.branch} to ${remote} and set upstream`
+      : action === 'push' ? `Push ${ahead ? gitCommits(ahead) + ' ' : ''}to ${repo.upstream}`
+      : behind ? `Pull ${gitCommits(behind)} from ${repo.upstream}${ahead ? ` and combine with your ${gitCommits(ahead)}` : ''}; local changes stay in place` : `Check ${repo.upstream} and pull new commits; local changes stay in place`);
     sync.append(control);
   }
   if (repo.azureRemotes?.length) {
     const pr = button('Create PR', 'quiet', () => startGitOperation('createPr', { remote }));
     const reason = !repo.head || repo.branch === 'Detached HEAD' ? 'Check out a branch with a commit first' : !repo.azureRemotes.some(item => item.name === remote) ? 'Select an Azure remote' : '';
-    pr.disabled = !!gitOperation || !!reason; pr.title = reason || `Open Azure DevOps PR form for ${repo.branch} on ${remote}`; sync.append(pr);
+    pr.dataset.action = 'createPr'; pr.disabled = !!gitOperation || !!reason; pr.title = reason || `Open Azure DevOps PR form for ${repo.branch} on ${remote}`; sync.append(pr);
   }
   repoHead.append(sync);
   const fit = button('Fit window', 'quiet git-fit', () => { gitAutoFit = !gitAutoFit; applyGitLayout(); persist(); });
@@ -433,10 +448,25 @@ function renderGit(rebuild = true) {
   position.append(el('span', '', repo.upstream ? `${repo.upstream} | ${repo.tracking ? `${repo.tracking[0]} ahead / ${repo.tracking[1]} behind` : 'tracking ref unavailable'} | last fetched state` : repo.branch === 'Detached HEAD' ? 'Detached: new commits are not on a branch' : 'No upstream configured'));
   if (repo.focusRef) position.append(el('span', '', `Viewing ${repo.focusRef.replace(/^refs\/(heads|remotes)\//, '')}${repo.comparison ? ` | ${repo.comparison[0]} commits only on HEAD / ${repo.comparison[1]} only on this branch` : ''}`));
   if (repo.head && !(repo.commits || []).some(c => c.hash === repo.head)) position.append(button('Show current branch', 'quiet', () => { gitHideHistory = false; focusGitBranch(repo.branch === 'Detached HEAD' ? '' : 'refs/heads/' + repo.branch); }));
-  // Docked: the Pull button's tooltip carries this reason, and the status shares the heading row to leave room for the tree.
-  if (repo.changes.length && repo.upstream && !docked) position.append(el('span', '', 'Pull requires a clean working tree'));
+  // Docked: the status shares the heading row to leave room for the tree.
+  if (unfinished) {
+    // A stopped merge or rebase is finished here: resolve each file in the list below, then continue, or abort to go back.
+    const name = repo.operation ? repo.operation[0].toUpperCase() + repo.operation.slice(1) + ' in progress' : 'Conflicts';
+    position.append(el('strong', 'git-conflict-state', `${name}: ${conflicts ? conflicts + (conflicts === 1 ? ' file' : ' files') + ' in conflict' : 'all conflicts resolved'}`));
+    if (repo.operation) {
+      const actions = el('span', 'git-operation-actions');
+      const proceed = button('Continue ' + repo.operation, conflicts ? 'quiet' : 'primary', () => startGitOperation('continue'));
+      proceed.dataset.action = 'continue'; proceed.disabled = !!gitOperation || conflicts > 0;
+      proceed.title = conflicts ? 'Resolve every conflicted file first' : `Finish the ${repo.operation} with the resolved files`;
+      const abort = button('Abort ' + repo.operation, 'quiet', () => startGitOperation('abort'));
+      abort.dataset.action = 'abort'; abort.disabled = !!gitOperation; abort.title = `Cancel the ${repo.operation} and return the branch to where it was; resolutions made so far are discarded`;
+      actions.append(proceed, abort); position.append(actions);
+    }
+  }
   if (docked) repoHead.insertBefore(position, sync); else section.append(position);
-  if (gitOperation || gitOperationNotice) { const notice = el('div', 'git-operation-status', gitOperation ? `Running ${gitOperation.action}...` : gitOperationNotice); notice.setAttribute('role','status'); section.append(notice); }
+  if (gitOperation || gitOperationNotice) { const notice = el('div', 'git-operation-status' + (!gitOperation && gitOperationFailed ? ' failed' : ''), gitOperation ? `Running ${gitOperation.action}...` : gitOperationNotice); notice.setAttribute('role','status');
+    if (!gitOperation && gitOperationRetry) notice.append(button('Stash and pull', 'quiet', () => startGitOperation('pull', { remote, autostash: true })));
+    section.append(notice); }
   const history = el('section', 'git-history'); history.id = 'git-history';
   const toolbar = el('div', 'git-heading');
   toolbar.append(el('h3', '', 'History'));
@@ -1007,7 +1037,9 @@ function renderEngineering() {
   })));
 }
 function selectGitDiff(selection) {
-  gitSelection = selection; gitDiffResult = null;
+  // Picking another file in the same comparison keeps the list on screen until its diff arrives, so rows do not blink away under the pointer.
+  if (!gitDiffResult?.diff || selection.mode !== gitSelection.mode || selection.commit !== gitSelection.commit) gitDiffResult = null;
+  gitSelection = selection;
   send({type:'gitDiff',projectKey:project,requestId:++gitDiffId,...selection});
   renderGit();
   const target = selection.mode === 'commit' ? [...document.querySelectorAll('.git-commit')].find(n => n.dataset.commit === selection.commit) : document.querySelector(`#git-inspector [data-diff-mode="${selection.mode}"]`);
@@ -1061,8 +1093,9 @@ function renderGitDiff() {
   head.append(gitHeightControl('diff', 'Diff'), controls); inspector.append(head);
   const repo = gitResult?.dashboard;
   let candidates = [];
+  const stageAction = file => gitSelection.mode === 'staged' || (gitSelection.mode === 'all' && !candidates.some(change => change.file === file)) ? 'unstage' : 'stage';
   if (repo && gitSelection.mode !== 'commit') {
-    const staged = repo.changes.filter(change => ![' ', '?'].includes(change.code[0]));
+    const staged = repo.changes.filter(change => ![' ', '?'].includes(change.code[0]) && !gitConflicted(change));
     const unstaging = gitSelection.mode === 'staged';
     candidates = repo.changes.filter(({code}) => unstaging ? ![' ', '?'].includes(code[0])
       : code === '??' ? gitSelection.mode !== 'working' : gitSelection.mode !== 'untracked' && code[1] !== ' ');
@@ -1072,17 +1105,26 @@ function renderGitDiff() {
     const label = el('label', '', 'Commit message'); label.htmlFor = 'git-commit-message';
     const message = el('textarea'); message.id = 'git-commit-message'; message.name = 'commit-message'; message.rows = 2; message.maxLength = 10000; message.required = true;
     message.placeholder = 'Describe your changes'; message.autocomplete = 'off'; message.value = gitCommitDrafts.get(project) || '';
-    const submit = el('button', 'primary', `Commit staged (${staged.length})`); submit.type = 'submit';
-    const reason = repo.branch === 'Detached HEAD' ? 'Check out a branch before committing' : staged.length ? '' : 'Stage files to include in this commit';
-    submit.title = reason || `Commit staged changes on ${repo.branch}`;
-    const update = () => { submit.disabled = !!gitOperation || !!reason || !message.value.trim(); };
+    // With nothing staged the commit takes every change, so the common case needs no staging step.
+    const commitAll = !staged.length && repo.changes.length > 0, remote = gitTargetRemote(repo);
+    const submit = el('button', 'primary', commitAll ? `Commit all (${repo.changes.length})` : `Commit staged (${staged.length})`); submit.type = 'submit';
+    const reason = repo.branch === 'Detached HEAD' ? 'Check out a branch before committing' : repo.changes.some(gitConflicted) ? 'Resolve the conflicted files first' : repo.changes.length ? '' : 'No changes to commit';
+    submit.title = reason || (commitAll ? `Stage and commit all ${repo.changes.length} changed files on ${repo.branch} (Ctrl+Enter)` : `Commit staged changes on ${repo.branch} (Ctrl+Enter)`);
+    const commit = push => startGitOperation('commit', {message:message.value, all:commitAll, push, remote});
+    const andPush = button('Commit & push', 'quiet', () => commit(true));
+    const pushReason = reason || (remote ? '' : 'No remote configured');
+    andPush.title = pushReason || `${commitAll ? 'Commit all changes' : 'Commit staged changes'}, then ${repo.upstream ? 'push to ' + repo.upstream : `publish ${repo.branch} to ${remote}`}`;
+    const update = () => { submit.disabled = !!gitOperation || !!reason || !message.value.trim(); andPush.disabled = submit.disabled || !!pushReason; };
     message.addEventListener('input', () => { gitCommitDrafts.set(project, message.value); persist(); update(); }); update();
-    form.addEventListener('submit', event => { event.preventDefault(); if (!submit.disabled) startGitOperation('commit', {message:message.value}); });
-    const field = el('div', 'git-commit-field'); field.append(label, message); form.append(field, submit); inspector.append(form);
+    message.addEventListener('keydown', event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); form.requestSubmit(); } });
+    form.addEventListener('submit', event => { event.preventDefault(); if (!submit.disabled) commit(false); });
+    const field = el('div', 'git-commit-field'), actions = el('div', 'git-commit-actions'); field.append(label, message); actions.append(submit, andPush); form.append(field, actions); inspector.append(form);
     if (messageSelection) { message.focus({preventScroll:true}); message.setSelectionRange(...messageSelection); }
   }
   if (focused?.dataset.diffMode) [...controls.children].find(item => item.dataset.diffMode === focused.dataset.diffMode)?.focus({preventScroll:true});
   if (gitSelection.mode === 'commit') inspector.append(el('p','git-caption','Changes against the first parent; root commits show all additions.'));
+  // Keyboard focus on a commit button survives the brief loading state too.
+  if (focused?.closest?.('.git-commit-actions')) [...inspector.querySelectorAll('.git-commit-actions button')].find(item => item.textContent === focused.textContent)?.focus({preventScroll:true});
   if (!gitDiffResult || gitDiffResult.error) {
     const notice = el('p','notice',gitDiffResult?.error || 'Loading comparison...'); notice.setAttribute('role','status'); inspector.append(notice); return;
   }
@@ -1105,10 +1147,13 @@ function renderGitDiff() {
       files.append(folder); continue;
     }
     const file = row.file;
-    const item = button('', file===diff.file?'active':'', () => selectGitDiff({...gitSelection,file}));
+    // Like Fork and Sourcetree: a double-click moves the file between staged and unstaged. The row is rebuilt after the first click, so the click count identifies it.
+    const item = button('', file===diff.file?'active':'', event => { if (event.detail === 2 && gitSelection.mode !== 'commit') startGitOperation(stageAction(file), {files:[file]}); else selectGitDiff({...gitSelection,file}); });
+    if (file === gitSelection.file) item.classList.add('active');
     const [letter, label] = gitFileStatus(codes.get(file) || '');
-    item.dataset.diffFile = file; item.style.setProperty('--depth', row.depth);
-    item.title = label ? `${file} · ${label}` : file;
+    item.dataset.diffFile = file;
+    const line = el('div', 'git-file-row'); line.style.setProperty('--depth', row.depth);
+    item.title = (label ? `${file} · ${label}` : file) + (gitSelection.mode === 'commit' ? '' : ` · Double-click to ${stageAction(file)}`);
     item.setAttribute('aria-current',String(file===diff.file));
     if (letter) {
       const badge = el('span', 'git-file-status', letter);
@@ -1117,7 +1162,18 @@ function renderGitDiff() {
       item.setAttribute('aria-label', `${file}, ${label}`);
       item.append(badge);
     }
-    item.append(el('span', 'git-file-path', row.name)); files.append(item);
+    item.append(el('span', 'git-file-path', row.name));
+    const change = gitSelection.mode !== 'commit' && repo?.changes.find(change => change.file === file);
+    if (change) {
+      // Like Sourcetree: the box shows whether the file is staged; a dash means only part of its changes are.
+      const staged = ![' ', '?'].includes(change.code[0]) && !gitConflicted(change), pending = change.code[1] !== ' ' || gitConflicted(change);
+      const check = el('label', 'git-file-check'), box = el('input'); box.type = 'checkbox'; box.name = 'git-staged';
+      box.checked = staged && !pending; box.indeterminate = staged && pending; box.disabled = !!gitOperation;
+      box.setAttribute('aria-label', `Staged: ${file}`); check.title = box.checked ? 'Staged. Clear to unstage' : gitConflicted(change) ? 'Tick to mark as resolved and stage' : 'Tick to stage';
+      box.addEventListener('change', () => startGitOperation(box.checked ? 'stage' : 'unstage', {files:[file]}));
+      check.append(box); line.classList.add('checkable'); line.append(check);
+    }
+    line.append(item); files.append(line);
   }
   const content = el('div','git-diff-content'), fileHead = el('div', 'git-file-heading');
   fileHead.append(el('h4','',diff.file));
@@ -1130,8 +1186,13 @@ function renderGitDiff() {
     render();
   }));
   if (gitSelection.mode !== 'commit') {
-    const unstaging = gitSelection.mode === 'staged' || (gitSelection.mode === 'all' && !candidates.some(change => change.file === diff.file));
-    const stage = button(unstaging ? 'Unstage file' : 'Stage file', 'quiet git-stage-file', () => startGitOperation(unstaging ? 'unstage' : 'stage', {files:[diff.file]}));
+    const unstaging = stageAction(diff.file) === 'unstage';
+    const conflicted = repo?.changes.some(change => change.file === diff.file && gitConflicted(change));
+    if (conflicted) for (const [side, label, title] of [['mine', 'Keep mine', 'Resolve with your version of this file'], ['incoming', 'Take incoming', 'Resolve with the incoming version of this file']]) {
+      const pick = button(label, 'quiet git-stage-file', () => startGitOperation('resolve', {file:diff.file, side})); pick.title = title; pick.disabled = !!gitOperation; fileHead.append(pick);
+    }
+    const edit = button('Open file', 'quiet git-stage-file', () => send({type:'gitOpenFile', projectKey:project, file:diff.file})); edit.title = conflicted ? 'Open in the editor to resolve the conflict by hand, then mark it resolved here' : 'Open this file in the editor'; fileHead.append(edit);
+    const stage = button(unstaging ? 'Unstage file' : conflicted ? 'Mark resolved' : 'Stage file', 'quiet git-stage-file', () => startGitOperation(unstaging ? 'unstage' : 'stage', {files:[diff.file]}));
     stage.disabled = !!gitOperation || (unstaging && gitSelection.mode === 'all' && !repo?.changes.some(({file, code}) => file === diff.file && ![' ', '?'].includes(code[0])));
     fileHead.append(stage);
   }
@@ -1305,8 +1366,7 @@ function card(s) {
     bottom.append(button('Last match','info',() => send({type:'passages',key:s.key,query,last:true}), `Open the last passage matching “${query.trim()}” in ${s.title}`));
   }
   bottom.append(info, pin);
-  const folder = showSubfolders ? effectiveSubfolder(s, data.subfolders?.[projectGroupKey(s)] || []) : '';
-  const projectName = folder ? `${s.project} / ${folder}` : s.project;
+  const projectName = s.project;
   const projectLabel = el('div', 'card-project');
   projectLabel.append(el('span', 'card-project-name', projectName));
   projectLabel.title = projectName;
@@ -1325,13 +1385,13 @@ function render(pageScroll = captureScrollPosition()) {
   const projectFocus = activeEl?.closest('#projects') && activeEl.getAttribute('aria-label');
   syncSidebar();
   const projects = groupProjects(data.sessions, data.projectCatalog);
-  const folderGroups = groupSubfolders(data.sessions, data.subfolders || {});
   const resolvedProject = resolveProjectSelection(project, data.sessions, projects);
   if (resolvedProject !== project) { project = resolvedProject; persist(); }
-  if (hiddenProjects.includes(project)) { project = ''; subfolderFilter = null; persist(); }
-  if (!data.busy && project && subfolderFilter !== null) {
-    const folders = folderGroups.get(project);
-    if (!showSubfolders || !folders || (subfolderFilter ? !folders.folders.has(subfolderFilter) : !folders.unassigned)) { subfolderFilter = null; persist(); }
+  if (hiddenProjects.includes(project)) { project = ''; persist(); }
+  const latestChats = new Map();
+  for (const s of [...data.sessions].sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt))) {
+    const list = latestChats.get(projectGroupKey(s)) || latestChats.set(projectGroupKey(s), []).get(projectGroupKey(s));
+    if (list.length < 4) list.push(s);
   }
   const ordered = orderedProjects(projects, projectSort, projectOrder);
   if (projectSort === 'manual' && data.sessions.length) {
@@ -1340,11 +1400,10 @@ function render(pageScroll = captureScrollPosition()) {
   }
   const sidebarProjects = ordered.filter(([key, p]) => !hiddenProjects.includes(key) && (p.count > 0 || p.created || key === project));
   $('project-sort').value = projectSort;
-  $('subfolder-toggle').setAttribute('aria-pressed', String(showSubfolders));
   $('projects').replaceChildren(...sidebarProjects.flatMap(([key, p], index) => {
     const row = el('div', 'project-entry'); row.dataset.project = key;
-    const b = button('', `nav${project === key && subfolderFilter === null ? ' active' : ''}`, () => chooseProject(key));
-    if (project === key && subfolderFilter === null) b.setAttribute('aria-current', 'true');
+    const b = button('', `nav${project === key ? ' active' : ''}`, () => chooseProject(key));
+    if (project === key) b.setAttribute('aria-current', 'true');
     b.title = [p.name, ...p.folders.values()].join('\n');
     b.setAttribute('aria-label', `${p.name}${p.showPath && p.folders.size ? `, ${[...p.folders.keys()][0]}` : ''}, ${p.count} conversations`);
     b.dataset.projectLabel = b.getAttribute('aria-label');
@@ -1373,20 +1432,14 @@ function render(pageScroll = captureScrollPosition()) {
     actions.append(button('+', 'project-action', () => openNewChatDialog(key), `New chat in ${identity}`));
     actions.append(button('×', 'project-action', () => removeProject(key), `Remove ${identity} from sidebar`));
     row.append(b, actions);
-    const children = [], folders = folderGroups.get(key);
-    if (showSubfolders && (folders?.folders.size || (data.subfolders?.[key]?.length && folders?.unassigned))) {
-      const childRow = (name, label, count) => {
-        const child = el('div', 'subfolder-entry');
-        const nav = button('', `nav${project === key && subfolderFilter === name ? ' active' : ''}`, () => chooseProject(key, name), `${p.name} / ${label}, ${count} conversations`);
-        if (project === key && subfolderFilter === name) nav.setAttribute('aria-current', 'true');
-        nav.append(el('span', 'subfolder-arrow', '↳'), el('span', 'subfolder-name', label), el('span', 'project-count', String(count)));
-        child.append(nav); return child;
-      };
-      for (const [name, count] of [...folders.folders].sort((a, b) => a[0].localeCompare(b[0]))) {
-        children.push(childRow(name, name, count));
-      }
-      if (folders.unassigned) children.push(childRow('', 'Project root', folders.unassigned));
-    }
+    // The four most recently active chats sit under their project, so the last few threads are one click away.
+    const children = (latestChats.get(key) || []).map(s => {
+      const child = el('div', 'project-chat'), age = activityAge(s.updatedAt || s.createdAt);
+      const nav = button('', `nav${detailKey === s.key && !$('detail').hidden ? ' active' : ''}`, () => { chooseProject(key); if (gitOpen || engineeringOpen || usageOpen) selectProjectView(false); select(s); }, `${s.title}, ${p.name}, active ${age}`);
+      nav.title = s.title;
+      nav.append(el('span', 'project-chat-title', s.title), el('span', 'project-count', age.replace(' ago', '')));
+      child.append(nav); return child;
+    });
     return [row, ...children];
   }));
   syncProjectRunning(); syncProjectGit();
@@ -1396,10 +1449,10 @@ function render(pageScroll = captureScrollPosition()) {
   $('all-projects').classList.toggle('active', !project);
   $('all-projects').setAttribute('aria-current', String(!project));
   const projectName = projects.get(project)?.name || 'Project conversations';
-  $('heading').textContent = project ? `${projectName}${subfolderFilter === null ? '' : ` / ${subfolderFilter || 'Project root'}`}` : 'All conversations';
+  $('heading').textContent = project ? projectName : 'All conversations';
   const projectFolder = data.projectCatalog.find(p => p.key === project)?.cwd || '';
   $('project-location').hidden = !project;
-  const shownFolder = projectFolder && subfolderFilter ? `${projectFolder.replace(/[\\/]+$/, '')}/${subfolderFilter}` : projectFolder;
+  const shownFolder = projectFolder;
   $('open-project-folder').hidden = !projectFolder;
   $('open-project-folder').title = shownFolder ? `Open ${shownFolder} in Windows Explorer` : '';
   $('project-folder-path').textContent = shownFolder || 'No folder linked';
@@ -1408,7 +1461,7 @@ function render(pageScroll = captureScrollPosition()) {
   $('link-project-folder').replaceChildren(el('span', 'full-label', projectFolder ? 'Reconnect folder\u2026' : 'Link folder\u2026'), el('span', 'short-label', projectFolder ? 'Reconnect\u2026' : 'Link\u2026'));
   $('new-chat').hidden = !project;
   $('new-chat').title = projectFolder ? `New chat in ${projectName}` : 'Link a folder to start a chat';
-  const scoped = data.sessions.filter(s => !project || (projectGroupKey(s) === project && (subfolderFilter === null || effectiveSubfolder(s, data.subfolders?.[project] || []) === subfolderFilter)));
+  const scoped = data.sessions.filter(s => !project || projectGroupKey(s) === project);
   const done = scoped.filter(s => s.status === 'Done').length;
   const projectCount = ordered.filter(([, p]) => p.count > 0 || p.created).length;
   const open = scoped.length - done;
@@ -1701,7 +1754,6 @@ function renderDetail() {
   const s = data.sessions.find(s => s.key === detailKey); if (!s) return;
   const root = $('detail'); root.replaceChildren();
   const head = el('div', 'detail-head'); head.append(el('span', '', providerName(s.provider)), button('×', '', closeDetail, 'Close details')); root.append(head, el('h2', '', s.title));
-  const availableFolders = data.subfolders?.[projectGroupKey(s)] || [];
   const info = el('div', 'meta', `${s.project}\nCreated ${fullDate(s.createdAt)}\nLast activity ${fullDate(s.updatedAt)}${s.completedAt ? `\nFinished ${fullDate(s.completedAt)}` : ''}${usageLine(s)}`); root.append(info);
   const actions = el('div', 'detail-actions');
   actions.append(button(s.provider === 'codex' ? 'Codex sidebar' : 'Claude chat', 'primary', () => send({ type: 'open', key: s.key, native: true })));
@@ -1729,15 +1781,6 @@ function renderDetail() {
   });
   projectLabel.append(projectSelect); root.append(projectLabel);
   root.append(el('p', 'manual-project-warning', `Manual project choices change only this board. Automatic follows the working folder: ${s.cwd || 'unknown'}. Resuming the chat still uses that folder.`));
-  if (availableFolders.length) {
-    const label = el('label', '', 'Subfolder within project'), selectInput = el('select');
-    const suggested = effectiveSubfolder({ ...s, subfolder: null }, availableFolders);
-    const options = [['', `Automatic (${suggested || 'project root'})`], ['', 'Project root'], ...availableFolders.map(name => [name, name])];
-    for (const [value, text] of options) { const option = el('option', '', text); option.value = value; selectInput.append(option); }
-    selectInput.selectedIndex = s.subfolder == null ? 0 : s.subfolder === '' ? 1 : Math.max(1, availableFolders.indexOf(s.subfolder) + 2);
-    selectInput.addEventListener('change', () => update(s, { subfolder: selectInput.selectedIndex === 0 ? null : selectInput.value }));
-    label.append(selectInput); root.append(label);
-  }
   for (const [name, field, options] of [['Topic', 'topic', data.topics.map(t => [t.id, t.name])], ['Progress', 'status', ['Inbox', 'In progress', 'Waiting', 'Done'].map(v => [v, v])]]) {
     const label = el('label', '', name), selectInput = el('select');
     for (const [value, text] of options) { const option = el('option', '', text); option.value = value; selectInput.append(option); }
@@ -1782,7 +1825,6 @@ window.addEventListener('message', e => {
       projectOrder = m.sidebarPreferences.projectOrder || [];
       hiddenProjects = m.sidebarPreferences.hiddenProjects || [];
       sidebarWidth = typeof m.sidebarPreferences.sidebarWidth === 'number' && Number.isFinite(m.sidebarPreferences.sidebarWidth) ? m.sidebarPreferences.sidebarWidth : null;
-      showSubfolders = m.sidebarPreferences.showSubfolders === true;
       sidebarPreferencesLoaded = true; persist();
     }
     // The host omits search text it already sent; keep this board's copy.
@@ -1795,10 +1837,18 @@ window.addEventListener('message', e => {
     if (!m.error && operation.action === 'commit' && gitCommitDrafts.get(m.projectKey) === operation.message) { gitCommitDrafts.delete(m.projectKey); persist(); }
     gitOperation = null;
     if (m.projectKey === project) {
-      gitOperationFocus = ['stage','unstage','commit'].includes(operation.action) ? 'git-commit-message' : operation.action === 'createPr' ? 'Create PR' : operation.action[0].toUpperCase() + operation.action.slice(1);
-      gitOperationNotice = m.error || m.message;
-      gitDiffResult = null; gitDiffId++; gitSelection = { mode: gitSelection.mode === 'all' || gitSelection.mode === 'commit' ? 'all' : operation.action === 'stage' ? 'staged' : operation.action === 'unstage' ? 'working' : gitSelection.mode };
-      requestGit(false); renderGit();
+      const local = ['stage','unstage','commit'].includes(operation.action);
+      gitOperationFocus = local ? 'git-commit-message' : operation.action;
+      gitOperationNotice = m.error || m.message; gitOperationFailed = !!m.error; gitOperationRetry = m.autostash === true;
+      // Fetch, Pull and Push leave the inspected commit or file alone; staging keeps the selected file so files can be staged one after another.
+      if (local) {
+        const mode = gitSelection.mode === 'all' || gitSelection.mode === 'commit' ? 'all' : operation.action === 'stage' ? 'staged' : operation.action === 'unstage' ? 'working' : gitSelection.mode;
+        const file = operation.action !== 'commit' && gitSelection.mode === 'all' && gitSelection.file;
+        if (!file) { gitDiffResult = null; gitDiffId++; }
+        gitSelection = file ? { mode, file } : { mode };
+      }
+      // The current view stays on screen while the repository is read again.
+      requestGit(false, 'force'); renderGit(); focusGitOperation();
     } else renderGit();
   }
   if (m.type === 'gitChanged' && m.projectKey === project && m.projectKey === gitWatchKey && !gitOperation && !gitDockDrag && !gitWidthDrag) requestGit(false, true);
@@ -1809,7 +1859,7 @@ window.addEventListener('message', e => {
   if (m.type === 'gitDashboard' && m.projectKey === project && m.requestId === gitRequestId) {
     const live = gitLive; gitLive = false;
     // Live refreshes only touch the DOM when the repository actually changed.
-    if (live && gitResult && JSON.stringify(gitResult.dashboard) === JSON.stringify(m.dashboard) && gitResult.error === m.error) return;
+    if (live === true && gitResult && JSON.stringify(gitResult.dashboard) === JSON.stringify(m.dashboard) && gitResult.error === m.error) return;
     gitResult = m; renderGit();
     if (m.dashboard) { gitSummary = { ...gitSummary, [m.projectKey]: m.dashboard.changes.map(change => change.code) }; if (typeof m.dashboard.branch === 'string') gitBranches = { ...gitBranches, [m.projectKey]: m.dashboard.branch === 'Detached HEAD' ? `detached ${m.dashboard.head?.slice(0, 7) || ''}`.trim() : m.dashboard.branch }; syncProjectGit(); }
     if (live && !m.error && gitDiffResult && gitSelection.mode !== 'commit') {
@@ -1819,7 +1869,7 @@ window.addEventListener('message', e => {
     }
     else if (!m.error && !gitDiffResult) selectGitDiff(gitSelection);
     if (!m.error && gitFocusPending) $('git-branch-focus')?.focus({preventScroll:true}); gitFocusPending = false;
-    if (gitOperationFocus) { ($(gitOperationFocus) || [...document.querySelectorAll('.git-sync-actions button')].find(n => n.textContent === gitOperationFocus))?.focus({preventScroll:true}); gitOperationFocus = ''; }
+    focusGitOperation(); gitOperationFocus = '';
   }
   if (m.requestId === handoffRequest && m.key === $('handoff-dialog').dataset.key && $('handoff-dialog').open) {
     if (m.type === 'handoffFiles') {
@@ -1873,7 +1923,7 @@ window.addEventListener('message', e => {
     if ($('project-dialog').open) $('project-dialog').close();
     projectOrder = remapProjectKeys(projectOrder, m.previousKey, m.key);
     hiddenProjects = remapProjectKeys(hiddenProjects, m.previousKey, m.key);
-    project = m.key; subfolderFilter = null; persist(); render(); renderDetail();
+    project = m.key; persist(); render(); renderDetail();
   }
   if (m.type === 'projectFolderSelected' && $('project-dialog').open && m.requestId === folderRequestId) {
     $('project-folder').value = m.folder; $('project-folder').focus();
@@ -1964,13 +2014,15 @@ $('sidebar-toggle').addEventListener('click', () => {
   if (narrowWorkspace.matches) drawer.showModal();
   else { sidebarHidden = !sidebarHidden; persist(); }
   syncSidebar();
+  // The sidebar moves into the drawer in syncSidebar, so focus can only be placed afterwards.
+  if (drawer.open) $('close-projects').focus();
 });
 $('close-projects').addEventListener('click', () => drawer.close());
 drawer.addEventListener('close', syncSidebar);
 narrowWorkspace.addEventListener('change', syncSidebar);
 $('project-sort').addEventListener('change', e => { projectSort = e.target.value; persistSidebar(); render(); });
 $('new-project').addEventListener('click', () => openProjectDialog());
-$('open-project-folder').addEventListener('click', () => send({ type: 'openProjectFolder', projectKey: project, subfolder: subfolderFilter || '' }));
+$('open-project-folder').addEventListener('click', () => send({ type: 'openProjectFolder', projectKey: project }));
 $('rename-project').addEventListener('click', () => send({ type: 'renameProject', projectKey: project }));
 $('link-project-folder').addEventListener('click', () => openProjectDialog('', project));
 $('browse-project-folder').addEventListener('click', () => send({ type: 'pickProjectFolder', requestId: ++folderRequestId, folder: $('project-folder').value }));
@@ -1980,7 +2032,6 @@ $('project-form').addEventListener('submit', e => {
   e.preventDefault(); $('project-error').hidden = true; $('project-submit').disabled = true;
   send(projectDialogTarget ? { type: 'linkProjectFolder', projectKey: projectDialogTarget, folder: $('project-folder').value } : { type: 'createProject', key: projectDialogKey, name: $('project-name').value, folder: $('project-folder').value });
 });
-$('subfolder-toggle').addEventListener('click', () => { showSubfolders = !showSubfolders; subfolderFilter = null; persistSidebar(); render(); renderFeatures(); });
 $('hidden-projects').addEventListener('click', () => $('hidden-projects-dialog').showModal());
 $('close-hidden-projects').addEventListener('click', () => $('hidden-projects-dialog').close());
 const sidebarResizer = $('sidebar-resizer');
