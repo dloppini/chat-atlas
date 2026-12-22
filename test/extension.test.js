@@ -90,6 +90,7 @@ async function extensionHarness(t, stored = {}, sessions = []) {
       } };
       if (name === 'node:fs') return { watch: (root, options, callback) => { const watcher = { root, options, callback, on() {}, close() { this.closed = true; } }; watchers.push(watcher); return watcher; } };
       if (name === './providers') return { openNativeSession: async (_, session) => { chats.push(['native', session]); return true; }, openNewProjectChat: (...args) => chats.push(args.slice(1, 3)) };
+      if (name === './chat-process') return { claudeProcesses: async (_, id) => (vscode.processes || []).filter(entry => entry.sessionId === id), endClaudeProcess: async entry => { vscode.processes = vscode.processes.filter(item => item !== entry); } };
       if (['./chat-files', './explorer-menu', './rendered', './skills'].includes(name)) return require('../src/' + name.slice(2));
       if (name === './git') return require('../src/git');
       if (name === '../media/projects') return projects;
@@ -229,9 +230,12 @@ test('Two-second activity checks send changes without a full scan and discard re
   const scans = h.scanCount();
   h.setSessions([{ ...session, activeTurnSignal: true }]);
   tick.callback(); await new Promise(setImmediate);
-  assert.deepEqual(h.messages.at(-1), { type: 'activity', sessions: [{ key: session.key, running: true, attention: '' }] });
+  assert.deepEqual(h.messages.at(-1), { type: 'activity', sessions: [{ key: session.key, running: true, attention: '', preview: '' }] });
   assert.equal(h.api.getSnapshot().sessions[0].running, true);
   assert.equal(h.scanCount(), scans);
+  h.setSessions([{ ...session, activeTurnSignal: true, preview: 'New reply' }]);
+  tick.callback(); await new Promise(setImmediate);
+  assert.deepEqual(h.messages.at(-1), { type: 'activity', sessions: [{ key: session.key, running: true, attention: '', preview: 'New reply' }] });
   const count = h.messages.length;
   tick.callback(); await new Promise(setImmediate);
   assert.equal(h.messages.length, count);
@@ -290,6 +294,112 @@ test('Explorer opens the selected project or known subfolder and rejects unavail
   assert.match(h.messages.at(-1).text, /Link this project/);
 });
 
+
+test('The project right-click menu opens the folder or a terminal in it', async t => {
+  const h = await extensionHarness(t);
+  await h.send({ type: 'createProject', name: 'Menu project', folder: h.folder });
+  const context = { webviewSection: 'projectFolder', projectKey: projects.originalProjectKey({ cwd: h.folder }) };
+  await h.commands.get('chatAtlas.openProjectFolder')(context);
+  assert.deepEqual(h.openedFolders, [h.folder]);
+  await h.commands.get('chatAtlas.openProjectTerminal')(context);
+  assert.equal(h.vscode.window.terminals.length, 1);
+  const [terminal] = h.vscode.window.terminals;
+  assert.deepEqual([terminal.cwd, terminal.shows, terminal.sends], [h.folder, 1, []]);
+  await h.commands.get('chatAtlas.openProjectTerminal')({ projectKey: 'custom:missing' });
+  assert.match(h.messages.at(-1).text, /Link this project/);
+  assert.equal(h.vscode.window.terminals.length, 1);
+  h.vscode.window.showInputBox = async () => 'Renamed from menu';
+  await h.commands.get('chatAtlas.renameProject')(context);
+  assert.equal(h.latest().projectCatalog.find(p => p.key === context.projectKey).name, 'Renamed from menu');
+  for (const [command, type] of [['projectPickup', 'projectPickup'], ['linkProjectFolder', 'projectFolderDialog'], ['reconnectProjectFolder', 'projectFolderDialog']]) {
+    h.commands.get('chatAtlas.' + command)(context);
+    assert.deepEqual(h.messages.at(-1), { type, projectKey: context.projectKey });
+  }
+  const { commands, menus } = require('../package.json').contributes;
+  for (const { command } of menus['webview/context']) {
+    assert.ok(h.commands.has(command) && commands.some(c => c.command === command), command);
+    assert.ok(menus.commandPalette.some(c => c.command === command && c.when === 'false'), command);
+  }
+});
+
+test('The Claude tab button marks the matching chat done and asks when the title is ambiguous', async t => {
+  const chat = (id, title, provider = 'claude') => ({ key: `${provider}:${id}`, id, provider, project: 'Fixture', cwd: '/fixture', title, preview: '', createdAt: 1, updatedAt: 2 });
+  const h = await extensionHarness(t, {}, [chat('one', 'Fix the login redirect  on phones'), chat('codex', 'Fix the login redirect on phones', 'codex'), chat('two', 'Same'), chat('three', 'Same')]);
+  const picks = [], status = key => h.latest().sessions.find(s => s.key === key).status;
+  h.vscode.ProgressLocation = { Window: 10 };
+  h.vscode.window.withProgress = (_, task) => task();
+  h.vscode.window.showQuickPick = async items => { picks.push(items.map(item => item.session.key)); return items[1]; };
+  const run = (label, viewType = 'mainThreadWebview-claudeVSCodePanel') => {
+    h.vscode.window.tabGroups = { activeTabGroup: { activeTab: { label, input: { viewType } } } };
+    return h.commands.get('chatAtlas.markChatDone')();
+  };
+  await run('Fix the login redirect o… ');
+  assert.deepEqual([status('claude:one'), status('codex:codex'), picks.length], ['Done', 'Inbox', 0]);
+  assert.equal(h.storage.boardState.cards['claude:one'].status, 'Done');
+  await run('Same');
+  assert.deepEqual(picks, [['claude:two', 'claude:three']]);
+  assert.deepEqual([status('claude:two'), status('claude:three')], ['Inbox', 'Done']);
+  h.vscode.window.showQuickPick = async items => { picks.push(items.length); };
+  await run('Claude Code');
+  assert.deepEqual([picks.at(-1), status('claude:two')], [3, 'Inbox']);
+  await run('Same', 'chatAtlas.board');
+  assert.match(h.errors.at(-1), /Open a Claude or Codex chat tab/);
+  h.vscode.window.showQuickPick = () => assert.fail('A Codex tab address names its chat');
+  h.vscode.window.tabGroups.activeTabGroup.activeTab = { label: 'Codex', input: { viewType: 'chatgpt.conversationEditor', uri: { path: '/local/codex' } } };
+  await h.commands.get('chatAtlas.markChatDone')();
+  assert.equal(status('codex:codex'), 'Done');
+});
+
+test('Marking a chat done closes its own tab, terminal and Claude process once it is idle', async t => {
+  const chat = (id, title, provider = 'claude') => ({ key: `${provider}:${id}`, id, provider, project: 'Fixture', cwd: '/fixture', title, preview: '', createdAt: 1, updatedAt: 2 });
+  const h = await extensionHarness(t, {}, [chat('one', 'One'), chat('two', 'Same'), chat('three', 'Same'), chat('codex', 'One', 'codex')]);
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
+  const tab = label => ({ label, input: { viewType: 'mainThreadWebview-claudeVSCodePanel' } });
+  const tabs = [tab('One'), tab('Same'), tab('Same')], closed = [], disposed = [];
+  h.vscode.window.tabGroups = { all: [{ tabs }], close: async list => { closed.push(...list); for (const item of list) tabs.splice(tabs.indexOf(item), 1); } };
+  h.vscode.window.terminals.push(...['Atlas: claude one', 'Atlas: claude two'].map(name => ({ name, dispose() { disposed.push(name); } })));
+  const live = (pid, sessionId, status, entrypoint = 'claude-vscode') => ({ pid, sessionId, status, entrypoint });
+  h.vscode.processes = [live(1, 'one', 'busy'), live(2, 'two', 'idle'), live(3, 'two', 'idle', 'cli'), live(4, 'three', 'idle')];
+  const pids = () => h.vscode.processes.map(entry => entry.pid);
+  await h.send({ type: 'update', key: 'claude:one', patch: { done: true } }); await settle();
+  assert.deepEqual([closed.length, disposed.length, pids()], [0, 0, [1, 2, 3, 4]], 'a working chat is left to finish');
+  h.vscode.processes[0].status = 'idle';
+  h.timeouts.findLast(timer => timer.ms === 5000 && !timer.cleared).callback(); await settle();
+  assert.deepEqual([closed.map(item => item.label), disposed, pids()], [['One'], ['Atlas: claude one'], [2, 3, 4]]);
+  // Two chats share this title, so neither tab is closed, and a process the user started in a terminal stays.
+  await h.send({ type: 'batchStatus', keys: ['claude:two'], status: 'Done' }); await settle();
+  assert.deepEqual([closed.length, disposed.length, pids()], [1, 2, [3, 4]]);
+  await h.send({ type: 'update', key: 'claude:three', patch: { status: 'Waiting' } }); await settle();
+  assert.deepEqual(pids(), [3, 4]);
+  // Reopening a chat before it is idle keeps it running.
+  h.vscode.processes[1].status = 'busy';
+  await h.send({ type: 'update', key: 'claude:three', patch: { done: true } }); await settle();
+  await h.send({ type: 'update', key: 'claude:three', patch: { done: false } });
+  h.vscode.processes[1].status = 'idle';
+  h.timeouts.findLast(timer => timer.ms === 5000 && !timer.cleared).callback(); await settle();
+  assert.deepEqual(pids(), [3, 4]);
+});
+
+for (const provider of ['claude', 'codex']) test(`A done mark from ${provider} finishes that chat once, and a reopened chat stays open`, async t => {
+  const id = '11111111-2222-4333-8444-555555555555', key = provider + ':' + id;
+  const h = await extensionHarness(t, {}, [{ key, id, provider, project: 'Fixture', cwd: '/fixture', title: 'Chat', preview: '', createdAt: 1, updatedAt: 2 }]);
+  const status = () => h.latest().sessions.find(s => s.key === key).status;
+  const folder = path.join(h.root, provider, 'chat-atlas', 'done');
+  await fs.mkdir(folder, { recursive: true });
+  await fs.writeFile(path.join(folder, 'not-a-session'), '');
+  await h.api.refresh();
+  assert.equal(status(), 'Inbox');
+  await fs.writeFile(path.join(folder, id), 'done');
+  await h.intervals.find(timer => timer.ms === 2000).callback();
+  for (let i = 0; i < 100 && status() !== 'Done'; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(status(), 'Done');
+  await h.send({ type: 'update', key, patch: { done: false } });
+  await h.api.refresh();
+  assert.equal(status(), 'Inbox');
+  await fs.utimes(path.join(folder, id), new Date(), new Date(Date.now() + 5000));
+  await h.api.refresh();
+  assert.equal(status(), 'Done');
+});
 
 test('Project renames persist without changing keys, folders, placements or sidebar preferences', async t => {
   const session = { key: 'codex:rename', project: 'Original', cwd: '/original', provider: 'codex', title: 'Chat', preview: '', createdAt: 1, updatedAt: 2 };
@@ -494,9 +604,8 @@ test('Explorer resumes the matching historical chat and passage search selects t
   await h.send({type:'passages',key:s.key,query:'focus'});
   assert.equal(shown.doc.content.slice(shown.range.start,shown.range.end),'focus');
   for(const text of messages) assert.ok(shown.doc.content.includes(text));
-  shown=null; h.vscode.window.showQuickPick=()=>assert.fail('Last match opens without a picker');
-  await h.send({type:'passages',key:s.key,query:'FOCUS',last:true});
-  assert.equal(shown.doc.content.slice(shown.range.start,shown.range.end),'focus');
+  await h.send({type:'matches',key:s.key,query:'FOCUS'});
+  assert.deepEqual(h.messages.findLast(m=>m.type==='matches'),{type:'matches',key:s.key,query:'FOCUS',total:1,hits:[{text:messages[1],role:'assistant'}]});
 });
 
 test('Connect agents registers the MCP launcher through each installed agent CLI', async t => {
@@ -525,6 +634,9 @@ test('Connect agents registers the MCP launcher through each installed agent CLI
   await h.send({ type: 'registerMcp' });
   assert.match(h.messages.findLast(m => m.type === 'mcpRegistered').text, /registered with Claude Code. Start/);
   assert.equal(await fs.readFile(path.join(h.root, 'claude', 'CLAUDE.md'), 'utf8'), edited, 'Registering again never rewrites the file, even an edited block');
+  h.agentCalls.length = 0;
+  await h.send({ type: 'registerMcp', agents: ['claude'] });
+  assert.deepEqual(h.agentCalls.map(call => call.file), ['node', 'claude', 'claude'], 'One agent can be connected by itself');
   h.missAgent('node');
   await h.send({ type: 'registerMcp' });
   assert.match(h.messages.findLast(m => m.type === 'mcpRegistered').text, /Install Node.js/);
@@ -540,6 +652,9 @@ test('Features list reports MCP registration, disconnects through the agent CLIs
   assert.match(h.messages.findLast(m => m.type === 'mcpRegistered').text, /removed from Claude Code and Codex/);
   assert.deepEqual(h.messages.findLast(m => m.type === 'features').features.mcp, { claude: true, codex: true }, 'Status is read from each agent config file');
   const updates = [], get = h.vscode.workspace.getConfiguration;
+  await fs.rm(path.join(h.root, 'claude', '.claude.json')); await fs.rm(path.join(h.root, 'codex'), { recursive: true });
+  await h.send({ type: 'registerMcp', connect: false });
+  assert.deepEqual(h.messages.findLast(m => m.type === 'features').features.mcp, { claude: false, codex: null }, 'An agent that is not installed is not offered');
   h.vscode.ConfigurationTarget = { Global: 1 };
   h.vscode.workspace.getConfiguration = () => ({ ...get(), update: async (key, value) => updates.push([key, value]) });
   await h.send({ type: 'setFeature', key: 'checkBehindMain', value: false });

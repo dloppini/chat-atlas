@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.1.69 - 22 December 2026
+
+- Older Codex chats are back on the board, in the sidebar and in search. Codex now compresses chats it has not used for a while, and Chat Atlas skipped the compressed files, so whole projects could look empty. Their status, notes and project are unchanged. Reading them needs a recent VS Code version.
+
+## 0.1.68 - 21 December 2026
+
+- Cards always show the last message of the chat. It now updates within seconds while the chat is working, stays visible below a search match or a next step, and is found even when a long stretch of tool output follows it.
+
+## 0.1.67 - 21 December 2026
+
+- Open Claude chats from other projects with the latest Claude Code extension again. Versions after 2.1.334 were refused with "need a compatibility update". Chat Atlas now accepts a newer Windows version when the part of Claude it relies on is unchanged, and still refuses it before opening anything when that part changed.
+
+## 0.1.66 - 13 December 2026
+
+- Start a chat from the sidebar: **New chat** is now the prominent button at the top, with a chat bubble around the plus. It opens a chat in the selected project. The same icon appears when you point at any project. **Create project** moved beside the sort control.
+- Hide the conversation list and the sidebar becomes the whole board: the Conversations, Git, Engineering, Usage, Features, feedback and refresh controls move into it and the empty middle section goes away. A Git panel docked at the bottom takes the space beside the sidebar instead.
+- Every project lists its four latest chats. The arrow below them shows ten more at a time, and **Show fewer** folds them back. Chats marked **Done** leave this list; sidebar search still finds them.
+- Search takes you to the words: cards and sidebar chats show the line where the search matched, with the words highlighted. Select it to list every matching message at the top of Details. For a Claude chat, **Find in Claude chat** copies the words and opens the find box in its tab.
+- Search finds messages you sent while Claude was still working, which it missed before, and no longer matches skill instructions that Claude loaded into a chat.
+- Select a chat in the sidebar and the board turns to its project.
+- Connecting your agents is now hard to miss: while Claude Code or Codex is installed but cannot use the Chat Atlas tools, the sidebar says so and offers **Connect**. **Features** shows each agent with its own switch; before, one connected agent made both look connected. This replaces **Connect agents** in Engineering.
+- Marking a chat **Done** closes it and frees its memory: its tab, its Chat Atlas terminal and its Claude Code process. A chat that is still working finishes its turn first. Codex runs all chats in one shared process, so only the tab and terminal close there.
+- Unpin a chat with the **×** on its shortcut above the board.
+- Drag the sidebar wider in a small window: it can now take all but 320 px of the board, up to 520 px.
+
+## 0.1.65 - 13 December 2026
+
+- Mark a chat done from a script, hook or your own `/done` command: create a file named after the session ID in `~/.claude/chat-atlas/done` or `~/.codex/chat-atlas/done`, and the board ticks that chat as **Done**. A chat you reopen on the board stays open until a newer mark.
+- The agent tools `file_impact`, `architecture` and `outline` accept full paths that go through a symlink or junction. Before, they answered that the file was not indexed or not readable.
+
+## 0.1.64 - 12 December 2026
+
+- Mark a chat done from its own tab: the check button in the editor title bar of a Claude Code or Codex chat tab ticks that chat as **Done** on the board without opening it. If Chat Atlas cannot tell which chat a tab holds, you choose it from a list.
+- Find a project or chat from the sidebar: the search box above the projects filters by project name and chat content, and highlights the matching words.
+- Browse from the sidebar alone: the new button beside the sidebar toggle hides the conversation list, gives the sidebar the space and lists every chat of the open project. Press it again to bring the list back.
+- Right-click a project, in the sidebar or on its folder path above the board, for **Open in Explorer**, **Open in Terminal**, **Project Pickup**, **Rename Project…** and **Reconnect Folder…** (or **Link Folder…**). These replace the buttons beside the folder path.
+- Select **ready to review** above the board to open the latest finished chat you have not seen yet.
+- The selected chat has a clear frame around it on the board and in the sidebar.
+
 ## 0.1.63 - 3 December 2026
 
 - Switch agent skills on and off: **Features** has a new **Agent skills** tab with 48 skills for Claude Code and Codex, grouped into Coding, Architecture, Token saving, Agent engineering, UI design, Websites and Content. Each has a switch and a question mark that explains what it changes, what it costs and whose public work the ideas come from. Switching one on writes its skill file where each agent loads skills (`~/.claude/skills` and `~/.agents/skills`); the four habits meant for every task (smallest change, verify before done, concise replies, read and search with discipline) also add one line each to a marked block in `CLAUDE.md` and `AGENTS.md`. Switching off removes only files and lines Chat Atlas wrote. Every skill was written for Chat Atlas from public sources and tested: with the skill, an agent showed more of the intended behaviours than without it in 47 of 48 tests, and 138 of 144 realistic requests picked the right skill with no false matches.

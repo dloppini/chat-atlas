@@ -68,6 +68,14 @@ test('MCP server answers quality, impact and architecture questions over stdio',
   assert.equal(await text('find_symbol', { name: 'run' }), 'core.py:3-4 def run(x):');
   assert.match(await text('locate', { pattern: 'import', glob: 'tests/**' }), /^tests\/test_core\.py \(1\)\n  top level: lines 1/);
   assert.match(await text('outline', { file: '../outside.py' }), /not a readable text file/);
+
+  // Absolute paths through a symlink or junction name the same files.
+  const link = root + '-link';
+  await fs.symlink(root, link, 'junction');
+  t.after(() => fs.rm(link, { force: true }));
+  assert.equal((await tool('file_impact', { file: path.join(link, 'core.py') })).selected, 'core.py');
+  assert.ok((await tool('architecture', { folder: path.join(link, 'tests') })).nodes);
+  assert.match(await text('outline', { file: path.join(link, 'core.py') }), /^core\.py: /);
 });
 
 test('TypeScript symbols include components, hooks and handlers with line ranges', { skip: !process.env.ATLAS_TEST_TYPESCRIPT && 'Set ATLAS_TEST_TYPESCRIPT to VS Code’s bundled typescript.js.' }, () => {

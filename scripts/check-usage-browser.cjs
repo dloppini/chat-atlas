@@ -48,7 +48,7 @@ async page => {
   if(await page.locator('#usage-panel').isHidden())throw Error('Usage view not restored after reload');
   if(await page.getByRole('button',{name:'7 days',exact:true}).getAttribute('aria-pressed')!=='true')throw Error('Usage range not restored');
   await page.locator('#conversation-switch').focus();
-  for (const id of ['git-switch', 'engineering-switch', 'usage-switch', 'new-chat', 'settings', 'feedback', 'refresh']) {
+  for (const id of ['git-switch', 'engineering-switch', 'usage-switch', 'settings', 'feedback', 'refresh']) {
     await page.keyboard.press('Tab');
     if (await page.evaluate(() => document.activeElement.id) !== id) throw Error('Header focus order: ' + id);
   }

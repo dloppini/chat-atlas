@@ -22,11 +22,12 @@ window.atlasPreview={getState:()=>JSON.parse(localStorage.getItem('atlasDemoUi')
   if(m.type==='ready'||m.type==='setFeature'||m.type==='registerMcp'||m.type==='setSkill'){
     if(m.type==='setSkill')demoFeatures.skills.find(s=>s.id===m.id).on=m.on;
     if(m.type==='setFeature')demoFeatures[m.key==='claudeTileAction'?'claudeTerminal':m.key]=m.key==='claudeTileAction'?m.value==='terminal':m.value;
-    if(m.type==='registerMcp'){demoFeatures.mcp={claude:m.connect!==false,codex:m.connect!==false};window.postMessage({type:'mcpRegistered',text:'Demo preview: no agent configuration was changed.'});}
+    if(m.type==='registerMcp'){for(const agent of m.agents)demoFeatures.mcp[agent]=m.connect!==false;window.postMessage({type:'mcpRegistered',text:'Demo preview: no agent configuration was changed.'});}
     setTimeout(()=>window.postMessage({type:'features',features:demoFeatures}),20);
   }
   if(m.type==='handoffFiles')window.postMessage({type:m.type,key:m.key,requestId:m.requestId,files:['media/board.js']});
   if(m.type==='handoff')window.postMessage({type:'handoffStarted',key:m.key,requestId:m.requestId});
+  if(m.type==='matches'){const s=board.sessions.find(s=>s.key===m.key);setTimeout(()=>window.postMessage({type:'matches',key:m.key,query:m.query,total:1,hits:[{role:'user',text:s.searchText||s.preview}]}),5);}
   if(m.type==='passages')window.postMessage({type:'notice',text:'In VS Code, choose a matching passage to open the surrounding exchange.'});
   if(m.type==='batchStatus')for(const s of board.sessions)if(m.keys.includes(s.key)){s.status=m.status;s.completedAt=m.status==='Done'?Date.now():null;}
   if(m.type==='sidebarPreferences'){sidebarPreferences=m.preferences;localStorage.setItem('atlasDemoSidebar',JSON.stringify(sidebarPreferences));return;}

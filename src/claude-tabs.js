@@ -11,6 +11,7 @@ const scope = new AsyncLocalStorage();
 let queue = Promise.resolve();
 const verified = new Map();
 // shortcut: private Claude panel construction; replace with an official cwd argument when available.
+// Builds checked by hand. Newer builds are accepted by the shape of their code, see panelDirectoryCode.
 const supportedHashes = {
   '2.1.323': 'cdc6cc5caf6a677dffe798c3805266a9e0612d0fe722b240a87bc9ce5e20060e',
   '2.1.325': '1f94855dd66098c4ef63cc54b20f14fc08483c7a766249cb16500a3f5bbff12f',
@@ -23,6 +24,26 @@ const supportedHashes = {
   '2.1.334': '423d64f359f556fb8970754c869605b717029f0528be6b35f713a7e195f79125'
 };
 
+// The bridge works only while setupPanel resolves its own directory: folders()[0] or home, through one realpathSync call.
+// Returns that code, or null when a Claude update changed any part of it.
+function panelDirectoryCode(source) {
+  const helper = (name, pattern) => {
+    const at = source.indexOf(`function ${name}(`);
+    return at < 0 ? null : source.slice(at, at + 400).match(pattern);
+  };
+  const start = source.search(/\}setupPanel\([^)]*\)\{/);
+  if (start < 0 || !/"claude-vscode\.editor\.open",async\(/.test(source)) return null;
+  const setup = source.slice(start, start + 2000).match(/([\w$]+)=([\w$]+)\(\)\.map\(\(([\w$]+)\)=>\3\.uri\.fsPath\),([\w$]+)=([\w$]+)\(\1\)[,;].*?=new [\w$]+\(this\.context,([\w$]+),/s);
+  if (!setup || setup[4] !== setup[6]) return null;
+  const folders = helper(setup[2], /^function [\w$]+\(\)\{return\(([\w$]+)\.workspace\.workspaceFolders\?\?\[\]\)\.filter\(([\w$]+)\)\}/);
+  const filter = folders && helper(folders[2], /^function [\w$]+\(e\)\{return e\.uri\.scheme==="file"\|\|e\.uri\.scheme==="vscode-remote"&&([\w$]+)\.env\.remoteName!==void 0\}/);
+  const directory = helper(setup[5], /^function [\w$]+\(e\)\{return ([\w$]+)\(e\[0\]\|\|([\w$]+)\.homedir\(\)\)\}/);
+  const canonical = directory && helper(directory[1], /^function [\w$]+\(e\)\{let t=e;try\{t=([\w$]+)\.realpathSync\(e\)\}catch\{\}return process\.platform==="darwin"\?t\.normalize\("NFC"\):t\}/);
+  if (!filter || filter[1] !== folders[1] || !canonical) return null;
+  return { helpers: [folders[0], filter[0], directory[0], canonical[0]].join(';'), directory: `${setup[5]}(${setup[2]}().map((x)=>x.uri.fsPath))`,
+    vscode: folders[1], os: directory[2], fs: canonical[1] };
+}
+
 function openClaudeProjectTab(vscode, extension, cwd, sessionId) {
   const operation = queue.then(async () => {
     if (sessionId !== undefined && !UUID.test(sessionId)) throw new Error('Invalid session identifier.');
@@ -34,9 +55,10 @@ function openClaudeProjectTab(vscode, extension, cwd, sessionId) {
     if (first && first.uri.scheme !== 'file') throw new Error('Claude project tabs currently require a local Windows workspace.');
     const source = await fs.promises.realpath(path.join(extension.extensionPath, 'extension.js'));
     if (!verified.has(source)) {
-      const hash = createHash('sha256').update(await fs.promises.readFile(source)).digest('hex');
-      if (process.platform !== 'win32' || hash !== supportedHashes[extension.packageJSON.version]) {
-        throw new Error(`Cross-project Claude tabs need a compatibility update for Claude ${extension.packageJSON.version}. Supported Windows builds: ${Object.keys(supportedHashes).join(', ')}. No chat or workspace was changed.`);
+      const bundle = await fs.promises.readFile(source);
+      const known = createHash('sha256').update(bundle).digest('hex') === supportedHashes[extension.packageJSON.version];
+      if (process.platform !== 'win32' || (!known && !panelDirectoryCode(bundle.toString()))) {
+        throw new Error(`Cross-project Claude tabs need a compatibility update for Claude ${extension.packageJSON.version} on ${process.platform}. No chat or workspace was changed.`);
       }
       verified.set(source, true);
     }
@@ -75,4 +97,4 @@ function openClaudeProjectTab(vscode, extension, cwd, sessionId) {
   return operation;
 }
 
-module.exports = { openClaudeProjectTab };
+module.exports = { openClaudeProjectTab, panelDirectoryCode };

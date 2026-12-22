@@ -17,6 +17,7 @@ const { usageDay, formatTokens } = require('../media/projects');
 const { openNativeSession, openNewProjectChat } = require('./providers');
 const { codexBinary } = require('./codex-chat');
 const { execFile } = require('node:child_process');
+const { claudeProcesses, endClaudeProcess } = require('./chat-process');
 const { projectGroupKey, originalProjectKey, projectCatalog, effectiveSubfolder, linkProjectFolder, reconnectProjectFolder, remapProjectKeys } = require('../media/projects');
 
 function activate(context) {
@@ -89,7 +90,7 @@ function activate(context) {
     await fs.appendFile(file, (text ? (text.endsWith('\n') ? '\n' : '\n\n') : '') + `<!-- chat-atlas:start -->\n${agentGuidance}\n<!-- chat-atlas:end -->\n`);
   }
   // Registers through each agent's own CLI, so their MCP config files are never edited directly.
-  async function registerMcp(connect = true) {
+  async function registerMcp(connect = true, only = ['claude', 'codex']) {
     if (vscode.env.remoteName) throw new Error('The MCP server is available in local VS Code windows.');
     await launcherReady;
     await fs.access(mcpLauncher).catch(() => { throw new Error('The MCP launcher could not be written to VS Code storage.'); });
@@ -105,7 +106,7 @@ function activate(context) {
         bundled: codex && await codexBinary(codex.extensionPath).catch(() => undefined),
         remove: ['mcp', 'remove', 'chat-atlas'], add: ['mcp', 'add', 'chat-atlas', '--', 'node', mcpLauncher],
         guidance: path.join(settings().codexHome, 'AGENTS.md') }
-    ];
+    ].filter(agent => only.includes(agent.fallback));
     const registered = [], failed = [], guided = [];
     for (const agent of agents) {
       const binary = agent.bundled && await fs.stat(agent.bundled).then(stat => stat.isFile() && agent.bundled, () => false) || agent.fallback;
@@ -130,7 +131,7 @@ function activate(context) {
     return [registered.length && `Chat Atlas MCP server registered with ${registered.join(' and ')}. Start a new agent session to use it.`,
       guided.length && `Navigation guidance is in ${guided.join(' and ')}, between chat-atlas markers; delete that block to remove it.`, ...failed].filter(Boolean).join(' ');
   }
-  // Read-only check of each agent's own config for a chat-atlas entry; registration itself always goes through the CLI.
+  // null means the agent is not on this computer. Read-only check of each agent's own config for a chat-atlas entry; registration itself always goes through the CLI.
   async function mcpStatus() {
     const c = vscode.workspace.getConfiguration('chatAtlas');
     const claudeDir = c.get('claudeHome') || process.env.CLAUDE_CONFIG_DIR;
@@ -138,7 +139,10 @@ function activate(context) {
     const claude = await read(claudeDir ? path.join(claudeDir, '.claude.json') : path.join(os.homedir(), '.claude.json'));
     let claudeOn = false;
     try { claudeOn = !!JSON.parse(claude || '{}').mcpServers?.['chat-atlas']; } catch { /* Unreadable config counts as not connected. */ }
-    return { claude: claudeOn, codex: /^\[mcp_servers\.("?)chat-atlas\1\]/m.test(await read(path.join(settings().codexHome, 'config.toml'))) };
+    const codexOn = /^\[mcp_servers\.("?)chat-atlas\1\]/m.test(await read(path.join(settings().codexHome, 'config.toml')));
+    const installed = (extension, home) => !!vscode.extensions?.getExtension(extension) || fs.access(home).then(() => true, () => false);
+    return { claude: claudeOn || (await installed('anthropic.claude-code', settings().claudeHome) ? false : null),
+      codex: codexOn || (await installed('openai.chatgpt', settings().codexHome) ? false : null) };
   }
   const rendered = registerRendered(vscode, context);
   // A skill is on when its SKILL.md sits in an agent's own skills folder; the agents load it from there themselves.
@@ -250,7 +254,7 @@ function activate(context) {
   const publish = () => {
     const sessions = visibleSessions();
     activity.update(highlight() ? sessions : []);
-    publishedRunning = new Map(sessions.map(s => [s.key, s.running + ':' + s.attention]));
+    publishedRunning = new Map(sessions.map(s => [s.key, liveState(s)]));
     announce(sessions);
     const today = usageDay(Date.now()), used = sessions.flatMap(s => s.usage?.days || []).filter(d => d.day === today).reduce((n, d) => n + d.input + d.cacheRead + d.cacheWrite + d.output, 0);
     status.text = used ? `$(layout) Chat Atlas · ${formatTokens(used)} today` : '$(layout) Chat Atlas';
@@ -317,6 +321,24 @@ function activate(context) {
       await open(); pendingProject = key; pendingGit = true; presentProject();
     });
   }
+  // /done in Claude (plugin) and the done skill in Codex write one file per session here. Marks stay on disk and each card remembers
+  // the last one applied, so every open window picks it up and a chat reopened on the board stays open.
+  async function applyDoneMarks() {
+    const applied = [];
+    for (const [provider, home] of [['claude', settings().claudeHome], ['codex', settings().codexHome]]) {
+      const folder = path.join(home, 'chat-atlas', 'done');
+      for (const id of await fs.readdir(folder).catch(() => [])) {
+        const card = UUID.test(id) && state.cards[`${provider}:${id}`];
+        const time = card && await fs.stat(path.join(folder, id)).then(stat => stat.mtimeMs, () => 0);
+        if (!card || time <= (card.doneMark || 0)) continue;
+        Object.assign(card, { status: 'Done', completedAt: time, doneMark: time });
+        applied.push(`${provider}:${id}`);
+      }
+    }
+    closeDone(applied);
+    return applied.length > 0;
+  }
+  const liveState = s => `${s.running}:${s.attention}:${s.preview}`;
   async function refreshActivity() {
     if (disposed || busy || activityBusy || !monitoring()) return;
     activityBusy = true;
@@ -328,13 +350,14 @@ function activate(context) {
       current = { ...current, sessions };
       const visible = visibleSessions();
       if (highlight()) activity.update(visible);
-      const changes = visible.filter(s => publishedRunning.get(s.key) !== s.running + ':' + s.attention).map(s => ({ key: s.key, running: s.running, attention: s.attention }));
+      const changes = visible.filter(s => publishedRunning.get(s.key) !== liveState(s)).map(s => ({ key: s.key, running: s.running, attention: s.attention, preview: s.preview }));
       if (changes.length) {
-        for (const s of changes) publishedRunning.set(s.key, s.running + ':' + s.attention);
+        for (const s of changes) publishedRunning.set(s.key, liveState(s));
         post({ type: 'activity', sessions: changes });
         announce(visible);
       }
     } finally { activityBusy = false; }
+    if (await applyDoneMarks()) { await save(); publish(); }
   }
   function closeHistoryWatchers() {
     for (const watcher of historyWatchers) watcher.close();
@@ -442,7 +465,7 @@ function activate(context) {
   async function scan() {
     busy = true; publish();
     const checked = [...discoveryFiles]; discoveryFiles.clear();
-    const apply = async result => { current = result; const sessions = locatedSessions(); subfolders = await scanSubfolders(sessions); reconcile(sessions, state); await save(); };
+    const apply = async result => { current = result; const sessions = locatedSessions(); subfolders = await scanSubfolders(sessions); reconcile(sessions, state); await applyDoneMarks(); await save(); };
     try {
       // The first scan shows cards from sampled transcripts in about a second, then reads large ones in full for search and usage.
       if (!quickScanned) { quickScanned = true; await apply(await index.scan({ ...settings(), quick: true })); if (!disposed) publish(); }
@@ -494,6 +517,66 @@ function activate(context) {
     state.cards[s.key].seenAt = s.updatedAt;
     await save();
   }
+  const tabProvider = tab => {
+    const view = tab?.input?.viewType || '';
+    return view.includes('claudeVSCodePanel') ? 'claude' : view === 'chatgpt.conversationEditor' ? 'codex' : '';
+  };
+  // Codex tabs carry the session id in their address.
+  // shortcut: Claude tabs expose only their title, cut to 24 characters; match by session id when Claude publishes one.
+  function tabChats(tab) {
+    const provider = tabProvider(tab), id = tab.input.uri?.path.split('/').pop();
+    const clean = text => text.replace(/\s+/g, ' ').trim();
+    const label = clean(tab.label), chats = current.sessions.filter(s => s.provider === provider);
+    const exact = chats.filter(s => s.id === id);
+    return exact.length ? exact : chats.filter(s => label.endsWith('…') ? clean(s.title).startsWith(label.slice(0, -1)) : clean(s.title) === label);
+  }
+  // A finished chat gives its memory back: its tab, its Atlas terminal and its Claude process close once it is idle.
+  // shortcut: Codex runs every chat in one shared process, so only the tab and terminal close; end the thread when Codex offers a way.
+  const closing = new Map();
+  let closingTimer;
+  async function closeChat(s, knownTab) {
+    const live = s.provider === 'claude' ? await claudeProcesses(settings().claudeHome, s.id) : [];
+    if (live.length ? live.some(entry => entry.status && entry.status !== 'idle') : s.running) return false;
+    const tabs = (vscode.window.tabGroups?.all || []).flatMap(group => group.tabs).filter(tab => tabProvider(tab) === s.provider);
+    // A tab whose title fits several chats stays open; the process below is identified by session id and still ends.
+    const own = tabs.filter(tab => { const chats = tabChats(tab); return tab === knownTab || (chats.length === 1 && chats[0].key === s.key); });
+    if (own.length) await vscode.window.tabGroups.close(own, true);
+    for (const terminal of vscode.window.terminals.filter(terminal => (terminal.creationOptions?.name || terminal.name) === `Atlas: ${s.provider} ${s.id}`)) terminal.dispose();
+    await Promise.all(live.filter(entry => entry.entrypoint === 'claude-vscode').map(endClaudeProcess));
+    return true;
+  }
+  async function closeDoneChats() {
+    clearTimeout(closingTimer);
+    for (const [key, tab] of [...closing]) {
+      const s = state.cards[key]?.status === 'Done' && visibleSessions().find(item => item.key === key);
+      try { if (!s || await closeChat(s, tab)) closing.delete(key); }
+      catch (error) { closing.delete(key); post({ type: 'notice', text: `The chat is done, but it could not be closed: ${error.message}` }); }
+    }
+    clearTimeout(closingTimer);
+    // A chat still working finishes its turn first.
+    if (closing.size && !disposed) closingTimer = setTimeout(() => void closeDoneChats(), 5000);
+  }
+  function closeDone(keys, tab) {
+    for (const key of keys) closing.set(key, tab);
+    if (keys.length) void closeDoneChats();
+  }
+  async function markChatDone() {
+    try {
+      const tab = vscode.window.tabGroups.activeTabGroup.activeTab, provider = tabProvider(tab);
+      if (!provider) throw new Error('Open a Claude or Codex chat tab first.');
+      await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'Chat Atlas: Finding this chat' }, () => refresh());
+      const chats = current.sessions.filter(s => s.provider === provider).sort((a, b) => b.updatedAt - a.updatedAt);
+      const matches = tabChats(tab).sort((a, b) => b.updatedAt - a.updatedAt);
+      const name = s => state.cards[s.key].title || s.title;
+      const session = matches.length === 1 ? matches[0] : (await vscode.window.showQuickPick((matches.length ? matches : chats)
+        .map(s => ({ label: name(s), description: located(s).project, detail: new Date(s.updatedAt).toLocaleString(), session: s })),
+      { title: 'Chat Atlas: Mark Chat as Done', placeHolder: matches.length ? 'Several chats have this title. Choose one.' : 'This tab could not be matched. Choose the chat.' }))?.session;
+      if (!session) return;
+      Object.assign(state.cards[session.key], { status: 'Done', completedAt: Date.now() });
+      await save(); publish(); closeDone([session.key], tab);
+      vscode.window.showInformationMessage(`Chat Atlas: “${name(session)}” marked as done.`);
+    } catch (error) { vscode.window.showErrorMessage(`Chat Atlas: ${error.message}`); }
+  }
   async function findChatsForFile(resource) {
     const uri = resource?.uri || resource || vscode.window.activeTextEditor?.document.uri;
     try {
@@ -517,12 +600,12 @@ function activate(context) {
       if (picked) { await resumeCard(located(picked.session)); publish(); }
     } catch (error) { vscode.window.showErrorMessage('Chat Atlas: ' + error.message); }
   }
-  async function openPassage(session, query, last) {
+  async function openPassage(session, query) {
     if (!query) query = await vscode.window.showInputBox({title:'Find a passage', prompt:'Search this conversation'});
     if (!query?.trim()) return;
     const hits = await passages(session, query);
-    if (!hits.length) { post({type:'notice', text:'No single message matches these words in this conversation.'}); return; }
-    const hit = last ? hits.at(-1) : await vscode.window.showQuickPick(hits.reverse(), {title:'Matching passages · ' + (state.cards[session.key]?.title || session.title), placeHolder:'Newest first · open a passage with its surrounding exchange'});
+    if (!hits.length) { post({type:'notice', text:'No message in this conversation contains these words.'}); return; }
+    const hit = await vscode.window.showQuickPick(hits.reverse(), {title:'Matching passages · ' + (state.cards[session.key]?.title || session.title), placeHolder:'Newest first · open a passage with its surrounding exchange'});
     if (!hit) return;
     const exchange = await passages(session, query, hit.line);
     if (!exchange) throw new Error('The transcript changed. Search again.');
@@ -530,7 +613,7 @@ function activate(context) {
     const before = exchange.before ? section(exchange.before) + '\n\n' : '';
     const content = before + section(exchange.message) + (exchange.after ? '\n\n' + section(exchange.after) : '');
     const doc = await vscode.workspace.openTextDocument({content, language:'plaintext'});
-    const match = lastMatch(exchange.message.text, searchPatterns(query)[0]) || { start:0, end:0 };
+    const match = searchPatterns(query).map(pattern => lastMatch(exchange.message.text, pattern)).find(Boolean) || { start:0, end:0 };
     const base = before.length + section(exchange.message).length - exchange.message.text.length;
     await vscode.window.showTextDocument(doc, {preview:true, selection:new vscode.Range(doc.positionAt(base + match.start),doc.positionAt(base + match.end))});
   }
@@ -547,7 +630,7 @@ function activate(context) {
       if (m.type === 'refresh') { await refresh(); return; }
       if (m.type === 'changelog') { post({ type: 'changelog', releases: changelogReleases(await fs.readFile(path.join(context.extensionPath, 'CHANGELOG.md'), 'utf8')) }); return; }
       if (m.type === 'registerMcp') {
-        const text = await registerMcp(m.connect !== false).catch(error => error.message);
+        const text = await registerMcp(m.connect !== false, Array.isArray(m.agents) ? m.agents : undefined).catch(error => error.message);
         post({ type: 'mcpRegistered', text });
         await sendFeatures();
         return;
@@ -622,6 +705,13 @@ function activate(context) {
         await persist('sidebarPreferences', structuredClone(sidebarPreferences));
         subfolders = await scanSubfolders(locatedSessions());
         publish(); post({ type: 'projectFolderLinked', previousKey: m.projectKey, key }); return;
+      }
+      if (m.type === 'openProjectTerminal') {
+        const project = catalog().find(item => item.key === m.projectKey);
+        if (!project?.cwd) throw new Error('Link this project to a folder before opening a terminal in it.');
+        const cwd = await validateProjectFolder(project.cwd, true);
+        vscode.window.createTerminal({ name: project.name, cwd }).show();
+        return;
       }
       if (m.type === 'openProjectFolder') {
         const project = catalog().find(item => item.key === m.projectKey);
@@ -715,14 +805,31 @@ function activate(context) {
         for (const session of current.sessions) if (keys.has(session.key)) {
           Object.assign(state.cards[session.key], { status: m.status, completedAt });
         }
-        await save(); publish(); return;
+        await save(); publish();
+        if (m.status === 'Done') closeDone(current.sessions.filter(s => m.keys.includes(s.key)).map(s => s.key));
+        return;
       }
       const recorded = current.sessions.find(s => s.key === m.key);
       if (!recorded) return;
       const s = located(recorded);
       const card = state.cards[s.key];
       if (m.type === 'passages') {
-        await openPassage(recorded, typeof m.query === 'string' ? m.query.trim().slice(0,1000) : '', m.last === true);
+        await openPassage(recorded, typeof m.query === 'string' ? m.query.trim().slice(0,1000) : '');
+        return;
+      }
+      if (m.type === 'matches') {
+        const query = typeof m.query === 'string' ? m.query.trim().slice(0,1000) : '';
+        const hits = query ? (await passages(recorded, query, undefined, m.anywhere === true)).reverse() : [];
+        post({ type: 'matches', key: s.key, query: m.query, total: hits.length, hits: hits.slice(0, 50).map(({ text, description }) => ({ text, role: description })) });
+        return;
+      }
+      if (m.type === 'findInChat') {
+        if (s.provider !== 'claude' || typeof m.text !== 'string' || !m.text.trim()) return;
+        // Another extension's chat cannot be scrolled from here; its tab does offer VS Code's find box, which takes no initial text.
+        await vscode.env.clipboard.writeText(m.text.trim().slice(0, 1000));
+        await resumeCard(s, { native: true }); publish();
+        await new Promise(resolve => setTimeout(resolve, 600));
+        await vscode.commands.executeCommand('editor.action.webvieweditor.showFind');
         return;
       }
       if (m.type === 'handoffFiles') {
@@ -771,6 +878,7 @@ function activate(context) {
         if (typeof p.title === 'string') card.title = p.title.trim().slice(0, 150);
         if (typeof p.topic === 'string' && state.topics.some(t => t.id === p.topic)) { card.topic = p.topic; card.manualTopic = true; }
         await save(); publish();
+        if (p.done === true || p.status === 'Done') closeDone([s.key]);
       }
     } catch (e) {
       if (m.type === 'handoff') post({type:'handoffError', key:m.key, requestId:m.requestId, text:e.message});
@@ -799,7 +907,7 @@ function activate(context) {
     void offerNewChatShortcut();
     panel.onDidChangeViewState(e => {
       if (!e.webviewPanel.visible) return;
-      void refresh();
+      void refresh(); void sendFeatures();
       if (gitWatchMissed) { gitWatchMissed = false; notifyGitChanged(); }
     });
     panel.onDidDispose(() => { panel = undefined; boardReady = false; closeGitWatch(); if (!highlight()) stopMonitoring(); });
@@ -856,7 +964,8 @@ function activate(context) {
   }));
   context.subscriptions.push(vscode.commands.registerCommand('chatAtlas.registerMcp', async () => {
     try {
-      const text = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Chat Atlas: Registering MCP server…' }, registerMcp);
+      const text = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Chat Atlas: Registering MCP server…' }, () => registerMcp());
+      void sendFeatures();
       (text.startsWith('Chat Atlas MCP') ? vscode.window.showInformationMessage : vscode.window.showWarningMessage)(text);
     } catch (error) { vscode.window.showErrorMessage(`Chat Atlas: ${error.message}`); }
   }));
@@ -872,10 +981,13 @@ function activate(context) {
     vscode.window.showInformationMessage(choice.label === 'Codex' ? 'Copied. Add it to ~/.codex/config.toml.' : choice.label === 'Claude Code' ? 'Copied. Run it in a terminal; Node must be on PATH.' : 'Launcher path copied.');
   }));
   status.text = '$(layout) Chat Atlas'; status.command = 'chatAtlas.open'; status.tooltip = 'Open your conversation board'; status.show();
-  context.subscriptions.push(status, vscode.commands.registerCommand('chatAtlas.findChatsForFile', findChatsForFile), vscode.commands.registerCommand('chatAtlas.openSettings', openSettings), vscode.commands.registerCommand('chatAtlas.open', () => open()), vscode.commands.registerCommand('chatAtlas.refresh', refresh),
+  context.subscriptions.push(status, vscode.commands.registerCommand('chatAtlas.findChatsForFile', findChatsForFile), vscode.commands.registerCommand('chatAtlas.markChatDone', markChatDone), vscode.commands.registerCommand('chatAtlas.openSettings', openSettings), vscode.commands.registerCommand('chatAtlas.open', () => open()), vscode.commands.registerCommand('chatAtlas.refresh', refresh),
+    ...['openProjectFolder', 'openProjectTerminal', 'renameProject'].map(type => vscode.commands.registerCommand(`chatAtlas.${type}`, context => onMessage({ type, projectKey: context?.projectKey }))),
+    // These open a dialog on the board itself.
+    ...Object.entries({ projectPickup: 'projectPickup', linkProjectFolder: 'projectFolderDialog', reconnectProjectFolder: 'projectFolderDialog' }).map(([name, type]) => vscode.commands.registerCommand(`chatAtlas.${name}`, context => context?.projectKey && post({ type, projectKey: context.projectKey }))),
     vscode.commands.registerCommand('chatAtlas.newChat', () => panel ? post({ type: 'newChatShortcut' }) : open()), vscode.commands.registerCommand('chatAtlas.changeNewChatShortcut', changeNewChatShortcut),
     vscode.window.registerWebviewPanelSerializer('chatAtlas.board', { deserializeWebviewPanel: restored => open(restored) }),
-    { dispose() { disposed = true; engineering.dispose(); closeGitWatch(); clearInterval(timer); clearInterval(activityTimer); closeHistoryWatchers(); panel?.dispose(); } });
+    { dispose() { disposed = true; engineering.dispose(); closeGitWatch(); clearInterval(timer); clearInterval(activityTimer); clearTimeout(closingTimer); closeHistoryWatchers(); panel?.dispose(); } });
   return { refresh, getSnapshot: () => ({ ...current, sessions: visibleSessions(), topics: state.topics }) };
 }
 module.exports = { activate };

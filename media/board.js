@@ -8,6 +8,7 @@ document.body.dataset.theme = theme;
 let data = { sessions: [], topics: [], sources: [], errors: [], projectCatalog: [], subfolders: {}, busy: true };
 let view = 'timeline', project = saved.project || '', provider = saved.provider || 'all', query = saved.query || '', showDone = saved.showDone || false, selected = saved.selected || '';
 let cardSort = saved.cardSort === 'updated' ? 'updated' : 'created';
+const CHATS_SHOWN = 4, CHATS_STEP = 10, chatLimits = new Map();
 const RECENT_MS = 2 * 60 * 60 * 1000;
 const sortTime = s => cardSort === 'updated' ? s.updatedAt || s.createdAt : s.createdAt;
 let gitOperation = null, gitOperationId = 0, gitOperationNotice = '';
@@ -43,7 +44,7 @@ let engineeringGraph = null, engineeringQueryId = 0;
 let detailKey = '', excerpts = null, sampled = false, noticeTimer, newChatTarget = null;
 let projectDialogKey = '', projectDialogTarget = '', folderRequestId = 0;
 let focusedGroup = saved.view === 'timeline' ? saved.focusedGroup || '' : '';
-let sidebarHidden = saved.sidebarHidden === true;
+let sidebarHidden = saved.sidebarHidden === true, boardCompact = saved.boardCompact === true, sidebarQuery = typeof saved.sidebarQuery === 'string' ? saved.sidebarQuery : '';
 let sidebarWidth = typeof saved.sidebarWidth === 'number' && Number.isFinite(saved.sidebarWidth) ? saved.sidebarWidth : null;
 let sidebarDrag = null;
 let projectSort = ['manual', 'recent'].includes(saved.projectSort) ? saved.projectSort : 'alphabetical';
@@ -68,7 +69,23 @@ function restoreScrollPosition(pageScroll) {
   for (const column of board.querySelectorAll('.column')) column.querySelector('.column-cards').scrollTop = columnScroll.get(`${board.dataset.view}:${board.dataset.mode}:${column.dataset.group}`) || 0;
   window.scrollTo({ ...pageScroll, behavior: 'instant' });
 }
-let features = null, mcpBusy = false, featuresTab = 'features';
+let features = null, mcpBusy = false, mcpAnswer = '', featuresTab = 'features';
+// Agents whose prompt the user put off; connecting one clears it, so a registration lost later is reported again.
+let agentsPutOff = Array.isArray(saved.agentsPutOff) ? saved.agentsPutOff : [];
+const agentNames = { claude: 'Claude Code', codex: 'Codex' };
+function connectAgents(agents, connect = true) { mcpBusy = true; mcpAnswer = ''; renderFeatures(); renderAgentPrompt(); send({ type: 'registerMcp', connect, agents }); }
+// Stays in the sidebar until every installed agent can use the Chat Atlas tools, or the user puts it off.
+function renderAgentPrompt() {
+  const mcp = features?.mcp, root = $('agent-prompt');
+  const missing = mcp ? Object.keys(agentNames).filter(id => mcp[id] === false && !agentsPutOff.includes(id)) : [];
+  root.hidden = !missing.length; if (root.hidden) return;
+  const names = missing.map(id => agentNames[id]).join(' and ');
+  const actions = el('div', 'agent-prompt-actions'), connect = button(mcpBusy ? 'Connecting…' : 'Connect', 'primary', () => connectAgents(missing), `Connect ${names} to Chat Atlas`);
+  const later = button('Not now', 'quiet', () => { agentsPutOff = [...agentsPutOff, ...missing]; persist(); renderAgentPrompt(); $('settings').focus(); }, 'Not now. You can connect later in Features.');
+  connect.disabled = later.disabled = mcpBusy; actions.append(connect, later);
+  root.replaceChildren(el('strong', '', `${names} ${missing.length > 1 ? 'are' : 'is'} not connected`),
+    el('p', '', mcpAnswer || 'Connect once so new chats can search your past chats and find code through Chat Atlas.'), actions);
+}
 const openSkillHelp = new Set(), busySkills = new Set();
 const helpIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.5v.4"/><path d="M12 16.6v.2"/></svg>';
 // Agent skills scroll inside the menu, so their explanation opens in the row instead of floating below it.
@@ -109,12 +126,11 @@ function renderFeatures() {
   $('feature-list').classList.toggle('skills', featuresTab === 'skills');
   if (featuresTab === 'skills') return renderSkills();
   const f = features || {}, mcp = f.mcp, setting = (key, value) => send({ type: 'setFeature', key, value });
-  const agents = mcp ? [mcp.claude && 'Claude Code', mcp.codex && 'Codex'].filter(Boolean) : [];
   const rows = [
-    mcp !== null && { id: 'mcp', name: 'Agent tools (MCP)', on: agents.length > 0, busy: mcpBusy || !features,
-      state: !features ? 'Checking…' : mcpBusy ? 'Updating…' : agents.length ? `Connected to ${agents.join(' and ')}` : 'Not connected',
-      help: 'Registers the Chat Atlas MCP server with Claude Code and Codex, so agents can search your past chats and query the Engineering analysis (architecture, quality, impact) instead of grepping. Takes effect in new agent sessions. Turning it off removes the registration; the guidance block in CLAUDE.md / AGENTS.md stays until you delete it.',
-      toggle: on => { mcpBusy = true; renderFeatures(); send({ type: 'registerMcp', connect: on }); } },
+    ...Object.entries(agentNames).filter(([id]) => mcp !== null && mcp?.[id] !== null).map(([id, name]) => ({ id: `mcp-${id}`, name: `Connect ${name}`, on: mcp?.[id] === true, busy: mcpBusy || !features,
+      state: !features ? 'Checking…' : mcpBusy ? 'Updating…' : mcp[id] ? 'Connected' : 'Not connected',
+      help: `Registers the Chat Atlas tools (an MCP server) with ${name}, so it can search your past chats and look up code through the Engineering analysis instead of grepping. Takes effect in new chats. Turning it off removes the registration; the guidance block in ${id === 'claude' ? 'CLAUDE.md' : 'AGENTS.md'} stays until you delete it.`,
+      toggle: on => connectAgents([id], on) })),
     { id: 'highlight', name: 'Highlight active files', on: f.highlightActiveFiles === true, state: f.highlightActiveFiles ? 'On' : 'Off',
       help: 'Marks the files that running Claude Code and Codex chats touched most recently, in the VS Code Explorer and the Chat Atlas Files view. Keeps watching for activity even while the board is closed.',
       toggle: on => setting('highlightActiveFiles', on) },
@@ -165,9 +181,25 @@ function showNotice(message) {
     window.scrollTo({ ...pageScroll, behavior: 'instant' });
   }, 15000);
 }
-const persist = () => host.setState({ usageOpen, usageRange, engineeringOpen, engineeringView, engineeringPreferences: Object.fromEntries(engineeringPreferences), gitCommitDrafts:Object.fromEntries(gitCommitDrafts), gitAutoFit, gitHideHistory, gitWrap, gitDocked, gitDockSide, gitSideWidth, gitDockHeight, themeMigrated, theme, gitBranchFocus, gitHeights, gitTreeSized, gitWidths, gitFileTree, gitCollapsed: [...gitCollapsed].slice(-300), view, cardSort, project, provider, query, showDone, selected, focusedGroup, sidebarHidden, sidebarWidth, projectSort, projectOrder, hiddenProjects });
+const persist = () => host.setState({ usageOpen, usageRange, engineeringOpen, engineeringView, engineeringPreferences: Object.fromEntries(engineeringPreferences), gitCommitDrafts:Object.fromEntries(gitCommitDrafts), agentsPutOff, gitAutoFit, gitHideHistory, gitWrap, gitDocked, gitDockSide, gitSideWidth, gitDockHeight, themeMigrated, theme, gitBranchFocus, gitHeights, gitTreeSized, gitWidths, gitFileTree, gitCollapsed: [...gitCollapsed].slice(-300), view, cardSort, project, provider, query, showDone, selected, focusedGroup, sidebarHidden, boardCompact, sidebarQuery, sidebarWidth, projectSort, projectOrder, hiddenProjects });
 const persistSidebar = () => { persist(); send({ type: 'sidebarPreferences', preferences: { projectSort, projectOrder, hiddenProjects, sidebarWidth } }); };
-function sidebarBounds() { return { min: 180, max: Math.max(180, Math.min(520, window.innerWidth - 480)) }; }
+function sidebarBounds() { return { min: 180, max: Math.max(180, Math.min(520, window.innerWidth - 320)) }; }
+// The list is folded away only in the conversations view; Git, Engineering and Usage still need the main area.
+const listHidden = () => boardCompact && !usageOpen && !(project && (gitOpen || engineeringOpen));
+// With the list folded away the sidebar is the whole board, so even a narrow pane shows it in place.
+const sidebarInDrawer = () => narrowWorkspace.matches && !listHidden();
+// The header controls exist once. They sit in the sidebar while it is the navigator, else above the board.
+function placeControls() {
+  const header = $('main-header'), drawer = sidebarInDrawer(), focused = document.activeElement;
+  const host = boardCompact && !drawer ? sidebar : $('main');
+  if (header.parentElement !== host) {
+    if (host === sidebar) $('all-projects').before(header, $('notice'), $('errors'));
+    else { host.prepend(header); $('batch-actions').before($('notice'), $('errors')); }
+  }
+  const inBrand = !drawer && !sidebar.hidden, newChat = $('new-chat');
+  if (inBrand !== !!newChat.closest('.brand')) { if (inBrand) $('close-projects').before(newChat); else document.querySelector('.header-utilities').before(newChat); }
+  if (focused !== document.activeElement && focused.isConnected) focused.focus({ preventScroll: true });
+}
 function applySidebarWidth() {
   const { min, max } = sidebarBounds();
   if (sidebarWidth === null) document.documentElement.style.removeProperty('--sidebar-width');
@@ -179,7 +211,7 @@ function applySidebarWidth() {
 }
 function setSidebarWidth(width) { const { min, max } = sidebarBounds(); sidebarWidth = Math.round(Math.max(min, Math.min(max, width))); applySidebarWidth(); }
 function syncSidebar() {
-  const narrow = narrowWorkspace.matches;
+  const narrow = sidebarInDrawer();
   if (narrow && sidebar.parentElement !== drawer) drawer.append(sidebar);
   if (!narrow && sidebar.parentElement === drawer) {
     drawer.close();
@@ -191,9 +223,13 @@ function syncSidebar() {
   toggle.title = expanded ? 'Hide project sidebar' : 'Show project sidebar';
   toggle.setAttribute('aria-label', toggle.title);
   toggle.setAttribute('aria-expanded', String(expanded));
+  $('board-compact').setAttribute('aria-pressed', String(boardCompact));
+  $('board-compact').title = boardCompact ? 'Show the conversation list' : 'Hide the conversation list and browse chats from the sidebar';
   toggle.setAttribute('aria-controls', narrow ? drawer.id : sidebar.id);
   if (narrow) toggle.setAttribute('aria-haspopup', 'dialog');
   else toggle.removeAttribute('aria-haspopup');
+  toggle.hidden = listHidden();
+  placeControls();
   applySidebarWidth();
 }
 function chooseProject(key) {
@@ -224,6 +260,25 @@ function renderChangelog(releases) {
     section.lastChild.append(...(release.items || []).map(changelogLine));
     return section;
   }) : [el('p', 'muted', 'No changelog is available.')]));
+}
+// Wraps each match of the patterns in <mark>; overlapping hits merge into one.
+function markWords(className, text, patterns, tag = 'span') {
+  const node = el(tag, className);
+  const ranges = patterns.flatMap(pattern => [...text.matchAll(pattern)].map(match => [match.index, match.index + match[0].length]))
+    .sort((a, b) => a[0] - b[0]).reduce((merged, r) => { const last = merged.at(-1); if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]); else merged.push(r); return merged; }, []);
+  let at = 0;
+  for (const [start, end] of ranges) { node.append(text.slice(at, start), el('mark', 'search-hit', text.slice(start, end))); at = end; }
+  node.append(text.slice(at)); return node;
+}
+// One line of the chat around the last place a searched word appears, or '' when only the title or note matches.
+function matchSnippet(text, patterns) {
+  for (const pattern of patterns) {
+    let at = -1; for (const match of text.matchAll(pattern)) at = match.index;
+    if (at < 0) continue;
+    const from = Math.max(0, at - 40);
+    return (from ? '…' : '') + text.slice(from, at + 160).replace(/\s+/g, ' ').trim();
+  }
+  return '';
 }
 function el(tag, className, text) { const n = document.createElement(tag); if (className) n.className = className; if (text !== undefined) n.textContent = text; return n; }
 function button(text, className, fn, title) { const b = el('button', className, text); b.type = 'button'; b.addEventListener('click', fn); if (title) { b.title = title; b.setAttribute('aria-label', title); } return b; }
@@ -467,10 +522,18 @@ function renderGit(rebuild = true) {
   const active = gitOpen && !!project;
   const engineering = engineeringOpen && !!project;
   const usage = usageOpen && !active && !engineering;
-  const docked = gitDocked && !!project && !active && !usage;
+  const compact = listHidden();
+  // A narrow pane with the list folded away has room for the sidebar only; Git stays one click away.
+  const docked = gitDocked && !!project && !active && !usage && !(compact && narrowWorkspace.matches);
   // A window too narrow for a side panel keeps it at the bottom, so the choice is not lost when the window grows again.
   const side = docked && gitDockSide && gitSideFits.matches;
   document.body.classList.toggle('git-mode', active);
+  document.body.classList.toggle('board-compact', compact);
+  $('board-compact').hidden = active || engineering || usage;
+  // Only a Git panel docked at the bottom still needs the main area; without it the sidebar fills the board.
+  $('main').hidden = compact && (!docked || side);
+  document.body.classList.toggle('sidebar-only', $('main').hidden);
+  syncSidebar();
   document.body.classList.toggle('git-docked', docked);
   document.body.classList.toggle('git-dock-side', side);
   $('git-side-resizer').hidden = !side;
@@ -1115,7 +1178,6 @@ function renderEngineering() {
   for (const tab of document.querySelectorAll('[data-engineering-view]')) tab.setAttribute('aria-pressed', String(tab.dataset.engineeringView === engineeringView));
   const useGraph = ['architecture', 'impact'].includes(engineeringView) && !!snapshot?.graph;
   $('engineering-brief').hidden = engineeringView !== 'quality' || !snapshot?.graph?.insights;
-  $('engineering-mcp').hidden = result?.state === 'Unsupported';
   const filters = engineeringFilters();
   $('engineering-filters').hidden = !useGraph;
   $('engineering-depth-label').hidden = engineeringView !== 'impact';
@@ -1388,10 +1450,11 @@ function update(s, patch) {
   send({ type: 'update', key: s.key, patch }); render();
 }
 // Word starts, loosely: "test" finds "tests", but "3d" skips hashes and colours such as 3dd2f or #3d3d3d. Keep in sync with searchPatterns in src/core.js.
+const escapeWord = word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 let patternCache = { query: null, patterns: [] };
 function searchPatterns() {
   if (patternCache.query !== query) patternCache = { query, patterns: query.trim().split(/\s+/).filter(Boolean)
-    .map(word => new RegExp(`(?<![\\p{L}\\p{N}_])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\p{L}*(?![\\p{L}\\p{N}_])`, 'giu')) };
+    .map(word => new RegExp(`(?<![\\p{L}\\p{N}_])${escapeWord(word)}\\p{L}*(?![\\p{L}\\p{N}_])`, 'giu')) };
   return patternCache.patterns;
 }
 function select(s, open = false) {
@@ -1400,6 +1463,39 @@ function select(s, open = false) {
   if (!open) { detailKey = s.key; excerpts = null; sampled = false; $('detail').hidden = false; renderDetail(); }
   send({ type: open ? 'open' : 'select', key: s.key }); render(pageScroll);
   if (!open) $('detail').querySelector('.detail-head button').focus({ preventScroll: true });
+}
+// Opens the chat in its provider and turns the board to the chat's project.
+function openFromSidebar(s, search) {
+  if (drawer.open) drawer.close();
+  project = projectGroupKey(s);
+  // Matches are read in Details, which belongs to the conversations view.
+  if (search) gitOpen = engineeringOpen = usageOpen = false;
+  select(s, true);
+  if (search) showMatches(s, search, true);
+  [...document.querySelectorAll('.card')].find(n => n.dataset.key === s.key)?.scrollIntoView({ block: 'nearest' });
+}
+// Lists the chat's own messages around each match, newest first, at the top of Details.
+let matches = null;
+function showMatches(s, query, anywhere = false) {
+  if (detailKey !== s.key) { detailKey = s.key; excerpts = null; sampled = false; send({ type: 'select', key: s.key }); }
+  matches = { key: s.key, query, patterns: anywhere ? query.trim().split(/\s+/).map(word => new RegExp(escapeWord(word), 'giu')) : searchPatterns(), hits: null, total: 0 };
+  $('detail').hidden = false; renderDetail(); $('detail').scrollTop = 0;
+  send({ type: 'matches', key: s.key, query, anywhere });
+}
+function renderMatches(s) {
+  const root = $('detail-matches'); root.hidden = matches?.key !== s.key; if (root.hidden) return;
+  const words = matches.query.trim(), { hits, total, patterns } = matches;
+  root.replaceChildren(el('h3', '', `“${words}” in this chat`));
+  if (!hits) { root.append(el('p', 'meta', 'Searching the conversation…')); return; }
+  const head = el('div', 'detail-match-head'); root.append(head);
+  head.append(el('p', 'meta', !total ? 'No message contains these words.' : `${total} message${total === 1 ? '' : 's'}${total > hits.length ? `, latest ${hits.length} shown` : total > 1 ? ', newest first' : ''}`));
+  if (total && s.provider === 'claude') {
+    // The find box looks for one literal text, so words that never stand together are narrowed to the longest one.
+    const literal = hits.some(hit => hit.text.toLocaleLowerCase().includes(words.toLocaleLowerCase())) ? words : words.split(/\s+/).sort((a, b) => b.length - a.length)[0];
+    const find = button('Find in Claude chat', 'quiet', () => { send({ type: 'findInChat', key: s.key, text: literal }); showNotice(`“${literal}” is copied. Paste it into the find box of the Claude tab to jump to it.`); });
+    find.title = 'Copies the words and opens the find box in the chat tab'; head.append(find);
+  }
+  for (const hit of hits) { const item = el('div', 'excerpt'); item.append(el('b', '', hit.role === 'user' ? 'YOU' : providerName(s.provider).toUpperCase()), markWords('', hit.text, patterns, 'p')); root.append(item); }
 }
 function setCardRunning(c, running) {
   c.classList.toggle('running', running === true);
@@ -1477,6 +1573,13 @@ function syncProjectGit() {
     row.querySelector('.project-name').after(dots);
   }
 }
+// The last message stays on the card whatever else it shows, and live updates replace only its text.
+function setCardLast(body, text) {
+  if (!text) return;
+  let last = body.querySelector('.card-last');
+  if (!last) { last = el('p', 'card-preview card-last'); body.append(last); }
+  if (last.textContent !== text) last.textContent = text;
+}
 function card(s) {
   const c = el('article', `card${s.status === 'Done' ? ' done' : ''}${selected === s.key ? ' selected' : ''}${s.running ? ' running' : ''}`);
   c.dataset.key = s.key; c.draggable = true;
@@ -1493,20 +1596,21 @@ function card(s) {
   const updatedAt = s.updatedAt || s.createdAt, updated = el('time', 'card-updated', `Active ${activityAge(updatedAt)}`); updated.dateTime = new Date(updatedAt).toISOString();
   const times = el('span', 'card-times'); times.append(time, updated);
   meta.title = `Created ${fullDate(s.createdAt)} · Last activity ${fullDate(updatedAt)}`; meta.append(times);
-  const title = button(s.title, 'card-open', () => select(s, true), `Resume ${s.title}`); title.dataset.action = 'open';
+  const title = button('', 'card-open', () => { select(s, true); if (snippet) showMatches(s, query); }, `Resume ${s.title}`); title.dataset.action = 'open';
   const body = el('div', 'card-body');
   body.append(title);
   const nextStep = project && s.note && ['Waiting','In progress'].includes(s.status);
-  if (nextStep) body.append(el('p', 'card-preview', 'Next · ' + s.note));
-  else if (s.preview || s.note) body.append(el('p', 'card-preview', s.preview || s.note));
+  const patterns = searchPatterns(), snippet = matchSnippet(s.searchText || '', patterns);
+  if (snippet) {
+    const match = button('', 'card-preview card-match', () => { select(s); showMatches(s, query); }, `Show where “${query.trim()}” appears in ${s.title}`);
+    match.dataset.action = 'match'; match.append(...markWords('', snippet, patterns).childNodes); body.append(match);
+  } else if (nextStep) body.append(el('p', 'card-preview', 'Next · ' + s.note));
+  setCardLast(body, s.preview || (nextStep ? '' : s.note));
   const bottom = el('div', 'card-bottom'), label = el('label');
   const checkbox = el('input', 'done-checkbox'); checkbox.type = 'checkbox'; checkbox.checked = s.status === 'Done'; checkbox.setAttribute('aria-label', `Mark ${s.title} ${checkbox.checked ? 'unfinished' : 'done'}`); checkbox.dataset.action = 'done';
   checkbox.addEventListener('change', () => update(s, { done: checkbox.checked })); label.append(checkbox, document.createTextNode('Done')); bottom.append(label);
   const info = button('Details', 'info', () => select(s), `Details for ${s.title}`); info.dataset.action = 'detail';
   const pin = button(s.pinned ? '★' : '☆', '', () => update(s, { pinned: !s.pinned }), `${s.pinned ? 'Unpin' : 'Pin'} ${s.title}`); pin.dataset.action = 'pin'; pin.setAttribute('aria-pressed', String(!!s.pinned));
-  if (searchPatterns().length && searchPatterns().every(pattern => (s.searchText || '').search(pattern) >= 0)) {
-    bottom.append(button('Last match','info',() => send({type:'passages',key:s.key,query,last:true}), `Open the last passage matching “${query.trim()}” in ${s.title}`));
-  }
   bottom.append(info, pin);
   const projectName = s.project;
   const projectLabel = el('div', 'card-project');
@@ -1514,11 +1618,17 @@ function card(s) {
   projectLabel.title = projectName;
   if (s.status !== 'Inbox' && s.status !== 'Done') projectLabel.append(el('span', 'status', s.status));
   if (!s.attention && s.seenAt > 0 && s.updatedAt > s.seenAt) projectLabel.append(el('span', 'activity', 'Updated'));
+  title.append(...markWords('', s.title, patterns).childNodes);
   c.append(pick, body, projectLabel, meta, bottom);
   setCardRunning(c, s.running); setCardAttention(c, s.attention);
   return c;
 }
 let renderSummary = () => {};
+// VS Code reads this to show its own right-click menu (package.json, webview/context).
+function projectMenu(key) {
+  const webviewSection = data.projectCatalog.find(p => p.key === key)?.cwd ? 'projectFolder' : key.startsWith('custom:') ? 'projectUnlinked' : 'project';
+  return JSON.stringify({ webviewSection, projectKey: key, preventDefaultContextMenuItems: true });
+}
 function render(pageScroll = captureScrollPosition()) {
   const board = $('board');
   const activeEl = document.activeElement;
@@ -1530,27 +1640,34 @@ function render(pageScroll = captureScrollPosition()) {
   const resolvedProject = resolveProjectSelection(project, data.sessions, projects);
   if (resolvedProject !== project) { project = resolvedProject; persist(); }
   if (hiddenProjects.includes(project)) { project = ''; persist(); }
-  const latestChats = new Map();
+  const latestChats = new Map(), matchedChats = new Map();
+  // Sidebar search is loose: every word appears somewhere, in any case, inside a word or not.
+  const sidebarWords = sidebarQuery.toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const sidebarPatterns = sidebarWords.map(word => new RegExp(escapeWord(word), 'giu'));
+  const looseMatch = text => sidebarWords.every(word => text.includes(word));
   for (const s of [...data.sessions].sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt))) {
-    const list = latestChats.get(projectGroupKey(s)) || latestChats.set(projectGroupKey(s), []).get(projectGroupKey(s));
-    if (list.length < 4) list.push(s);
+    const key = projectGroupKey(s), list = latestChats.get(key) || latestChats.set(key, []).get(key);
+    if (s.status !== 'Done') list.push(s); // Done chats leave the recent list; search still finds them.
+    if (sidebarWords.length && looseMatch(`${s.title}\n${s.note || ''}\n${s.searchText || ''}`.toLocaleLowerCase())) (matchedChats.get(key) || matchedChats.set(key, []).get(key)).push(s);
   }
   const ordered = orderedProjects(projects, projectSort, projectOrder);
   if (projectSort === 'manual' && data.sessions.length) {
     const nextOrder = [...projectOrder, ...ordered.map(([key]) => key).filter(key => !projectOrder.includes(key))];
     if (JSON.stringify(nextOrder) !== JSON.stringify(projectOrder)) { projectOrder = nextOrder; persistSidebar(); }
   }
-  const sidebarProjects = ordered.filter(([key, p]) => !hiddenProjects.includes(key) && (p.count > 0 || p.created || key === project));
+  const sidebarProjects = ordered.filter(([key, p]) => !hiddenProjects.includes(key) && (p.count > 0 || p.created || key === project)
+    && (!sidebarWords.length || matchedChats.has(key) || looseMatch(p.name.toLocaleLowerCase())));
   $('project-sort').value = projectSort;
   $('projects').replaceChildren(...sidebarProjects.flatMap(([key, p], index) => {
     const row = el('div', 'project-entry'); row.dataset.project = key;
+    row.dataset.vscodeContext = projectMenu(key);
     const b = button('', `nav${project === key ? ' active' : ''}`, () => chooseProject(key));
     if (project === key) b.setAttribute('aria-current', 'true');
-    b.title = [p.name, ...p.folders.values()].join('\n');
+    b.title = [p.name, ...p.folders.values(), 'Right-click for project commands'].join('\n');
     b.setAttribute('aria-label', `${p.name}${p.showPath && p.folders.size ? `, ${[...p.folders.keys()][0]}` : ''}, ${p.count} conversations`);
     b.dataset.projectLabel = b.getAttribute('aria-label');
     const label = el('span', 'project-label');
-    const nameRow = el('span', 'project-name-row'); nameRow.append(el('span', 'project-name', p.name));
+    const nameRow = el('span', 'project-name-row'); nameRow.append(markWords('project-name', p.name, sidebarPatterns));
     label.append(nameRow);
     if (p.showPath) label.append(el('span', 'project-path', [...p.folders.keys()][0] || (p.isBoardProject ? 'Board project' : 'No project folder')));
     b.append(label, el('span', 'project-count', String(p.count)));
@@ -1571,20 +1688,42 @@ function render(pageScroll = captureScrollPosition()) {
       row.addEventListener('dragend', () => document.querySelectorAll('.project-entry.drag-over').forEach(entry => entry.classList.remove('drag-over')));
       row.addEventListener('drop', e => { const source = e.dataTransfer.getData('application/x-chat-atlas-project'); if (!source) return; e.preventDefault(); const bounds = row.getBoundingClientRect(); reorderProject(source, key, e.clientY > bounds.top + bounds.height / 2); });
     }
-    actions.append(button('+', 'project-action', () => openNewChatDialog(key), `New chat in ${identity}`));
+    const newChat = button('', 'project-action project-new-chat', () => openNewChatDialog(key), `New chat in ${identity}`);
+    newChat.append($('new-chat').querySelector('svg').cloneNode(true)); actions.append(newChat);
     actions.append(button('×', 'project-action', () => removeProject(key), `Remove ${identity} from sidebar`));
     row.append(b, actions);
-    // The four most recently active chats sit under their project, so the last few threads are one click away.
-    const children = (latestChats.get(key) || []).map(s => {
+    // The four most recently active chats sit under their project; the arrow below them reveals ten more at a time.
+    // While searching, a project lists its matching chats; one matched by name alone keeps its latest ones.
+    const latest = latestChats.get(key) || [], shown = chatLimits.get(key) || CHATS_SHOWN;
+    const children = (matchedChats.get(key) || latest.slice(0, shown)).map(s => {
       const child = el('div', 'project-chat'), age = activityAge(s.updatedAt || s.createdAt);
-      // Opens the chat itself in its provider; the board stays where it is.
-      const nav = button('', `nav${selected === s.key ? ' active' : ''}`, () => select(s, true), `Open ${s.title}, ${p.name}, active ${age}`);
+      const snippet = matchedChats.has(key) ? matchSnippet(s.searchText || '', sidebarPatterns) : '';
+      const nav = button('', `nav${selected === s.key ? ' active' : ''}`, () => openFromSidebar(s, snippet && sidebarQuery), `Open ${s.title}, ${p.name}, active ${age}`);
       nav.title = `Open ${s.title}`; nav.dataset.chat = s.key; nav.dataset.chatLabel = nav.getAttribute('aria-label');
-      nav.append(el('span', 'project-chat-title', s.title), el('span', 'project-count', age.replace(' ago', '')));
+      const name = markWords('project-chat-title', s.title, sidebarPatterns), label = el('span', 'project-chat-label');
+      label.append(name); if (snippet) label.append(markWords('project-chat-match', snippet, sidebarPatterns));
+      nav.append(label, el('span', 'project-count', age.replace(' ago', '')));
       child.append(nav); return child;
     });
+    if (!matchedChats.has(key) && latest.length > CHATS_SHOWN) {
+      const more = el('div', 'project-chat project-chat-more');
+      const step = (text, up, limit, label) => {
+        const b = button('', up ? 'up' : '', () => {
+          if (limit > CHATS_SHOWN) chatLimits.set(key, limit); else chatLimits.delete(key);
+          render();
+          // The pressed button is gone once every chat is shown, or once the list is back to its latest four.
+          if (document.activeElement === document.body) [...$('projects').querySelectorAll('.project-chat-more')].find(n => n.dataset.project === key)?.querySelector('button').focus({ preventScroll: true });
+        }, `${label} in ${identity}`);
+        b.append(el('span', 'chevron'), text); more.append(b);
+      };
+      more.dataset.project = key;
+      if (latest.length > shown) step(`${Math.min(CHATS_STEP, latest.length - shown)} more`, false, shown + CHATS_STEP, 'Show more chats');
+      if (shown > CHATS_SHOWN) step('Show fewer', true, CHATS_SHOWN, 'Show only the latest chats');
+      children.push(more);
+    }
     return [row, ...children];
   }));
+  if (!sidebarProjects.length && sidebarWords.length) $('projects').append(el('p', 'project-search-empty', `No project or chat matches “${sidebarQuery.trim()}”.`));
   syncProjectRunning(); syncProjectGit();
   if (projectFocus) [...$('projects').querySelectorAll('button')].find(b => b.getAttribute('aria-label') === projectFocus)?.focus({ preventScroll: true });
   renderHiddenProjects(projects);
@@ -1595,23 +1734,26 @@ function render(pageScroll = captureScrollPosition()) {
   $('heading').textContent = project ? projectName : 'All conversations';
   const projectFolder = data.projectCatalog.find(p => p.key === project)?.cwd || '';
   $('project-location').hidden = !project;
-  const shownFolder = projectFolder;
-  $('open-project-folder').hidden = !projectFolder;
-  $('open-project-folder').title = shownFolder ? `Open ${shownFolder} in Windows Explorer` : '';
-  $('project-folder-path').textContent = shownFolder || 'No folder linked';
-  $('project-folder-path').title = shownFolder;
-  $('link-project-folder').hidden = !project.startsWith('custom:') && !projectFolder;
-  $('link-project-folder').replaceChildren(el('span', 'full-label', projectFolder ? 'Reconnect folder\u2026' : 'Link folder\u2026'), el('span', 'short-label', projectFolder ? 'Reconnect\u2026' : 'Link\u2026'));
-  $('new-chat').hidden = !project;
-  $('new-chat').title = projectFolder ? `New chat in ${projectName}` : 'Link a folder to start a chat';
+  $('project-folder-path').textContent = projectFolder || 'No folder linked';
+  $('project-folder-path').title = [projectFolder, 'Right-click for project commands'].filter(Boolean).join('\n');
+  $('project-folder-path').dataset.vscodeContext = projectMenu(project);
+  $('new-chat').disabled = !project;
+  $('new-chat').title = !project ? 'Select a project to start a new chat' : projectFolder ? `New chat in ${projectName}` : 'Link a folder to start a chat';
   const scoped = data.sessions.filter(s => !project || projectGroupKey(s) === project);
   const done = scoped.filter(s => s.status === 'Done').length;
   const projectCount = ordered.filter(([, p]) => p.count > 0 || p.created).length;
   const open = scoped.length - done;
   renderSummary = () => {
-    const asks = scoped.filter(s => s.attention === 'question').length, ready = scoped.filter(s => s.attention === 'finished').length;
+    const asks = scoped.filter(s => s.attention === 'question').length, ready = scoped.filter(s => s.attention === 'finished').sort((a, b) => b.updatedAt - a.updatedAt);
+    const focused = $('summary').contains(document.activeElement);
     $('summary').textContent = data.busy && !data.sessions.length ? 'Reading local conversations…'
-      : [`${open} open`, `${done} finished`, project ? '' : `${projectCount} project${projectCount === 1 ? '' : 's'}`, asks ? `${asks} ask${asks === 1 ? 's' : ''} you` : '', ready ? `${ready} ready to review` : ''].filter(Boolean).join(' · ');
+      : [`${open} open`, `${done} finished`, project ? '' : `${projectCount} project${projectCount === 1 ? '' : 's'}`, asks ? `${asks} ask${asks === 1 ? 's' : ''} you` : ''].filter(Boolean).join(' · ');
+    if (!ready.length) return;
+    // Opening a chat marks it seen, so each click moves on to the next one.
+    const review = button(`${ready.length} ready to review`, 'summary-link', () => select(ready[0], true));
+    review.title = `Open ${ready[0].title}`;
+    $('summary').append(' · ', review);
+    if (focused) review.focus({ preventScroll: true });
   };
   renderSummary();
   $('done-count').textContent = done;
@@ -1629,7 +1771,15 @@ function render(pageScroll = captureScrollPosition()) {
   $('card-sort').value = cardSort;
   const pins = scoped.filter(s => s.pinned && (showDone || s.status !== 'Done')).sort((a, b) => a.createdAt - b.createdAt);
   $('focus-strip').hidden = pins.length === 0;
-  $('focus-strip').replaceChildren(el('span', '', 'Pinned'), ...pins.map(s => button(s.title, `focus-item${s.key === selected ? ' selected' : ''}`, () => select(s, true), `Resume ${s.title}`)));
+  const unpinButtons = () => [...$('focus-strip').querySelectorAll('.focus-unpin')], unpinFocus = unpinButtons().indexOf(activeEl);
+  $('focus-strip').replaceChildren(el('span', '', 'Pinned'), ...pins.map(s => {
+    const chip = el('span', `focus-chip${s.key === selected ? ' selected' : ''}`);
+    chip.append(button(s.title, `focus-item${s.key === selected ? ' selected' : ''}`, () => select(s, true), `Resume ${s.title}`),
+      button('×', 'focus-unpin', () => update(s, { pinned: false }), `Unpin ${s.title}`));
+    return chip;
+  }));
+  // Unpinning removes the focused button, so focus moves to the chip that took its place.
+  if (unpinFocus >= 0) (unpinButtons()[unpinFocus] || unpinButtons().at(-1) || $('search')).focus({ preventScroll: true });
   $('errors').textContent = data.errors.join(' ');
   // Only the chat's own words count: its transcript, title and note, never the project or topic name.
   const visible = scoped.filter(s => (provider === 'all' || s.provider === provider) && (showDone || s.status !== 'Done') && searchPatterns().every(pattern => `${s.searchText || ''}\n${s.title}\n${s.note || ''}`.search(pattern) >= 0)).sort((a, b) => sortTime(b) - sortTime(a) || a.key.localeCompare(b.key));
@@ -1724,23 +1874,23 @@ $('handoff-form').addEventListener('submit', e => {
   send({type:'handoff', key:$('handoff-dialog').dataset.key, requestId:handoffRequest, provider:$('handoff-provider').value, text:handoffText()});
 });
 $('handoff-close').addEventListener('click', () => $('handoff-dialog').close());
-$('pickup').addEventListener('click', () => {
+function openPickup(key) {
   const list = $('pickup-list'); list.replaceChildren();
   // A chat with a running task belongs here whatever its board status; it is listed once, under Running.
-  const sessions = data.sessions.filter(s => projectGroupKey(s) === project && (s.attention || s.running || ['In progress','Waiting'].includes(s.status)));
+  const sessions = data.sessions.filter(s => projectGroupKey(s) === key && (s.attention || s.running || ['In progress','Waiting'].includes(s.status)));
   for (const status of ['Asks you','Finished','Running','In progress','Waiting']) {
     const group = sessions.filter(s => status === 'Asks you' ? s.attention === 'question' : status === 'Finished' ? s.attention === 'finished' : s.attention ? false : status === 'Running' ? s.running : !s.running && s.status === status);
     if (!group.length) continue;
     list.append(el('h3','',status));
     for (const s of group) {
       const item = el('div','pickup-row');
-      item.append(button(s.title,'card-open',() => { $('pickup-dialog').close(); if (gitOpen || engineeringOpen || usageOpen) selectProjectView(false); select(s); }), el('p','',s.note || 'Add a next step in the handoff note.'));
+      item.append(button(s.title,'card-open',() => { $('pickup-dialog').close(); drawer.close(); if (gitOpen || engineeringOpen || usageOpen) selectProjectView(false); select(s); }), el('p','',s.note || 'Add a next step in the handoff note.'));
       list.append(item);
     }
   }
   if (!sessions.length) list.append(el('p','','Chats that ask you a question, finished recently, have a running task, or are marked In progress or Waiting will appear here.'));
   $('pickup-dialog').showModal();
-});
+}
 $('pickup-close').addEventListener('click', () => $('pickup-dialog').close());
 const usageTotal = u => u.input + u.cacheRead + u.cacheWrite + u.output;
 const fmtCost = v => v == null ? '—' : v < 0.005 ? '<$0.01' : new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: v >= 100 ? 0 : 2 }).format(v);
@@ -1906,6 +2056,7 @@ function renderDetail() {
   actions.append(button('Find passage…','quiet',() => send({type:'passages',key:s.key,query})),
     button('Hand off…','quiet',() => openHandoff(s)));
   root.append(actions);
+  const found = el('section'); found.id = 'detail-matches'; root.append(found); renderMatches(s);
   const related = data.sessions.filter(other => other.key === s.handoffFrom || other.handoffFrom === s.key);
   if (related.length) {
     root.append(el('h3','','Linked conversations'));
@@ -1941,16 +2092,16 @@ function renderExcerpts(s) {
 }
 function closeDetail() {
   const pageScroll = captureScrollPosition();
-  $('detail').hidden = true; const key = detailKey; detailKey = '';
+  $('detail').hidden = true; const key = detailKey; detailKey = ''; matches = null;
   [...document.querySelectorAll('.card')].find(n => n.dataset.key === key)?.querySelector('.info')?.focus({ preventScroll: true });
   restoreScrollPosition(pageScroll);
 }
 window.addEventListener('message', e => {
   const m = e.data;
   if (m.type === 'activity' && Array.isArray(m.sessions)) {
-    const activity = new Map(m.sessions.map(s => [s.key, { running: s.running === true, attention: typeof s.attention === 'string' ? s.attention : '' }]));
+    const activity = new Map(m.sessions.map(s => [s.key, { running: s.running === true, attention: typeof s.attention === 'string' ? s.attention : '', ...(typeof s.preview === 'string' ? { preview: s.preview } : {}) }]));
     for (const session of data.sessions) if (activity.has(session.key)) Object.assign(session, activity.get(session.key));
-    for (const card of document.querySelectorAll('article.card')) if (activity.has(card.dataset.key)) { setCardRunning(card, activity.get(card.dataset.key).running); setCardAttention(card, activity.get(card.dataset.key).attention); }
+    for (const card of document.querySelectorAll('article.card')) if (activity.has(card.dataset.key)) { setCardRunning(card, activity.get(card.dataset.key).running); setCardAttention(card, activity.get(card.dataset.key).attention); setCardLast(card.querySelector('.card-body'), activity.get(card.dataset.key).preview); }
     syncProjectRunning(); renderSummary();
     return;
   }
@@ -2045,6 +2196,11 @@ window.addEventListener('message', e => {
     renderEngineering();
     if (m.error) showNotice(m.error);
   }
+  if (m.type === 'matches' && m.key === matches?.key && m.query === matches.query) {
+    matches.hits = m.hits; matches.total = m.total;
+    const session = data.sessions.find(s => s.key === m.key);
+    if (session && $('detail-matches') && detailKey === m.key) renderMatches(session);
+  }
   if (m.type === 'detail' && m.key === detailKey && !gitOpen && !engineeringOpen) {
     excerpts = m.messages; sampled = m.sampled;
     const session = data.sessions.find(s => s.key === detailKey);
@@ -2067,6 +2223,9 @@ window.addEventListener('message', e => {
       chooseProject(m.key);
     }
   }
+  if (['projectPickup', 'projectFolderDialog'].includes(m.type) && !$('pickup-dialog').open && !$('project-dialog').open) {
+    if (m.type === 'projectPickup') openPickup(m.projectKey); else openProjectDialog('', m.projectKey);
+  }
   if (m.type === 'projectFolderLinked') {
     if ($('project-dialog').open) $('project-dialog').close();
     projectOrder = remapProjectKeys(projectOrder, m.previousKey, m.key);
@@ -2086,12 +2245,14 @@ window.addEventListener('message', e => {
     if (project) openNewChatDialog(project); else showNotice('Select a project to start a new chat.');
   }
   if (m.type === 'mcpRegistered') {
-    const button = $('engineering-mcp');
-    button.disabled = false; button.removeAttribute('aria-busy'); button.textContent = 'Connect agents';
-    mcpBusy = false;
+    mcpBusy = false; mcpAnswer = m.text;
     showNotice(m.text);
   }
-  if (m.type === 'features' && m.features) { features = m.features; busySkills.clear(); renderFeatures(); }
+  if (m.type === 'features' && m.features) { features = m.features; busySkills.clear();
+    const waiting = agentsPutOff.filter(id => !features.mcp?.[id]);
+    if (waiting.length !== agentsPutOff.length) { agentsPutOff = waiting; persist(); }
+    renderFeatures(); renderAgentPrompt();
+  }
   if (m.type === 'projectPicked' && data.projectCatalog.some(item => item.key === m.key)) { chooseProject(m.key); if (m.git) selectProjectView(true); }
 });
 $('search').value = query;
@@ -2136,10 +2297,6 @@ $('engineering-search').addEventListener('input', e => updateEngineering({ query
 $('engineering-module').addEventListener('change', e => updateEngineering({ module: e.target.value, offset: 0 }));
 $('engineering-depth').addEventListener('change', e => updateEngineering({ depth: Number(e.target.value) }));
 $('engineering-brief').addEventListener('click', () => requestEngineering('engineeringCopy', { brief: 'quality' }));
-$('engineering-mcp').addEventListener('click', e => {
-  e.currentTarget.disabled = true; e.currentTarget.setAttribute('aria-busy', 'true'); e.currentTarget.textContent = 'Connecting…';
-  send({ type: 'registerMcp' });
-});
 for (const [action, type] of [['refresh', 'engineeringRefresh'], ['cancel', 'engineeringCancel'], ['clear', 'engineeringClear']]) {
   $('engineering-' + action).addEventListener('click', () => requestEngineering(type));
 }
@@ -2161,20 +2318,25 @@ $('features-menu').addEventListener('toggle', e => { $('settings').setAttribute(
 $('feedback').addEventListener('click', () => send({ type: 'feedback' }));
 wireGitSideResizer();
 $('sidebar-toggle').addEventListener('click', () => {
-  if (narrowWorkspace.matches) drawer.showModal();
-  else { sidebarHidden = !sidebarHidden; persist(); }
+  if (sidebarInDrawer()) drawer.showModal();
+  else { sidebarHidden = !sidebarHidden; if (sidebarHidden) boardCompact = false; persist(); render(); }
   syncSidebar();
   // The sidebar moves into the drawer in syncSidebar, so focus can only be placed afterwards.
   if (drawer.open) $('close-projects').focus();
 });
+$('board-compact').addEventListener('click', () => {
+  boardCompact = !boardCompact;
+  if (boardCompact) sidebarHidden = false;
+  persist(); render();
+});
 $('close-projects').addEventListener('click', () => drawer.close());
 drawer.addEventListener('close', syncSidebar);
-narrowWorkspace.addEventListener('change', syncSidebar);
+narrowWorkspace.addEventListener('change', () => render());
+$('project-search').value = sidebarQuery;
+$('project-search').addEventListener('input', e => { sidebarQuery = e.target.value; persist(); render(); });
+$('project-search').addEventListener('keydown', e => { if (e.key === 'Escape' && sidebarQuery) { e.preventDefault(); e.stopPropagation(); sidebarQuery = e.target.value = ''; persist(); render(); } });
 $('project-sort').addEventListener('change', e => { projectSort = e.target.value; persistSidebar(); render(); });
 $('new-project').addEventListener('click', () => openProjectDialog());
-$('open-project-folder').addEventListener('click', () => send({ type: 'openProjectFolder', projectKey: project }));
-$('rename-project').addEventListener('click', () => send({ type: 'renameProject', projectKey: project }));
-$('link-project-folder').addEventListener('click', () => openProjectDialog('', project));
 $('browse-project-folder').addEventListener('click', () => send({ type: 'pickProjectFolder', requestId: ++folderRequestId, folder: $('project-folder').value }));
 $('cancel-project').addEventListener('click', () => $('project-dialog').close());
 $('project-dialog').addEventListener('close', () => { projectDialogKey = ''; projectDialogTarget = ''; folderRequestId++; $('project-form').reset(); });
@@ -2193,7 +2355,10 @@ sidebarResizer.addEventListener('pointerdown', e => {
   sidebarDrag = { pointerId: e.pointerId, x: e.clientX, width: $('project-sidebar').getBoundingClientRect().width, preferredWidth: sidebarWidth };
   sidebarResizer.setPointerCapture(e.pointerId); document.body.classList.add('sidebar-resizing');
 });
-sidebarResizer.addEventListener('pointermove', e => { if (sidebarDrag?.pointerId === e.pointerId) setSidebarWidth(sidebarDrag.width + e.clientX - sidebarDrag.x); });
+sidebarResizer.addEventListener('pointermove', e => {
+  if (sidebarDrag?.pointerId !== e.pointerId) return;
+  setSidebarWidth(sidebarDrag.width + e.clientX - sidebarDrag.x);
+});
 sidebarResizer.addEventListener('pointerup', e => { if (sidebarDrag?.pointerId === e.pointerId) finishSidebarResize(); });
 sidebarResizer.addEventListener('pointercancel', () => finishSidebarResize(true));
 sidebarResizer.addEventListener('lostpointercapture', () => finishSidebarResize());

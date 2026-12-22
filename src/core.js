@@ -2,6 +2,8 @@
 const fs = require('node:fs/promises');
 const { createReadStream } = require('node:fs');
 const { createInterface } = require('node:readline');
+const { pipeline } = require('node:stream');
+const zlib = require('node:zlib');
 const path = require('node:path');
 const { originalProjectKey, projectCatalog, usageDay } = require('../media/projects');
 
@@ -159,11 +161,14 @@ function classify(title, preview, topics = DEFAULT_TOPICS) {
   return best;
 }
 function conversationText(provider, r) {
-  if (!r || typeof r !== 'object') return null;
+  // Claude marks text it injects for the agent, such as a loaded skill, as meta; nobody wrote it in the chat.
+  if (!r || typeof r !== 'object' || r.isMeta) return null;
   const p = r.payload;
   let role, content;
   if (provider === 'codex' && r.type === 'response_item' && p?.type === 'message') { role = p.role; content = textOf(p.content); }
   if (provider === 'claude' && ['user', 'assistant'].includes(r.type)) { role = r.type; content = textOf(r.message?.content); }
+  // A message sent while Claude works is recorded as a queued command, not as a user turn.
+  if (provider === 'claude' && r.type === 'attachment' && r.attachment?.type === 'queued_command' && r.attachment.commandMode === 'prompt') { role = 'user'; content = textOf(r.attachment.prompt); }
   if (!['user', 'assistant'].includes(role)) return null;
   content = cleanMessage(content);
   if (!content || (role === 'user' && !isHumanPrompt(content))) return null;
@@ -178,8 +183,15 @@ function searchableMessage(provider, record) {
   const text = cleanMessage(textOf(event.message));
   return text && (role !== 'user' || isHumanPrompt(text)) ? { role, text } : null;
 }
+// Codex compresses transcripts it has not touched for a while to .jsonl.zst.
+const compressed = file => file.endsWith('.zst');
+function transcriptStream(file, options) {
+  if (!compressed(file)) return createReadStream(file, options);
+  if (!zlib.createZstdDecompress) throw new Error('This VS Code version cannot read compressed transcripts.');
+  return pipeline(createReadStream(file, { highWaterMark: 1024 * 1024 }), zlib.createZstdDecompress({ chunkSize: 1024 * 1024 }), () => { /* The reader sees the error. */ });
+}
 async function* transcriptRecords(file) {
-  const input = createReadStream(file, { encoding: 'utf8' });
+  const input = transcriptStream(file).setEncoding('utf8');
   const lines = createInterface({ input, crlfDelay: Infinity });
   try {
     for await (const line of lines) {
@@ -222,7 +234,7 @@ function usageSummary(index) {
 // so a growing transcript is read once overall instead of in full on every append.
 async function indexAppended(index, provider, file, size) {
   if (size <= index.offset) return;
-  const input = createReadStream(file, { start: index.offset, end: size - 1 });
+  const input = transcriptStream(file, { start: index.offset, end: size - 1 });
   let pending = Buffer.alloc(0);
   const take = line => {
     let record;
@@ -240,7 +252,7 @@ async function indexAppended(index, provider, file, size) {
 }
 function indexRecord(index, provider, record) {
   const message = searchableMessage(provider, record);
-  if (message) index.parts.add(message.text.toLowerCase());
+  if (message) { index.parts.add(message.text); index.last = message.text; }
   const p = record.payload;
   if (record.type === 'turn_context' && typeof p?.cwd === 'string') index.cwd = p.cwd;
   const root = p?.cwd || record.cwd || index.cwd;
@@ -297,7 +309,7 @@ async function fileMatch(session, target, currentFolder = session.cwd, token) {
   const recorded = session.fileEvidence?.get(pathKey(original));
   if (recorded) return { ...recorded, evidence: recorded.evidence + ' · ' + (inside ? relative : target) };
   const candidates = (inside ? [original, './' + relative, relative] : [target]).map(name => name.replaceAll('\\', '/'));
-  if (!(session.searchText || '').includes(path.basename(target).toLowerCase())) return null;
+  if (!(session.searchText || '').toLowerCase().includes(path.basename(target).toLowerCase())) return null;
   for await (const record of transcriptRecords(session.file)) {
     if (token?.isCancellationRequested) return null;
     const text = searchableMessage(session.provider, record)?.text;
@@ -318,16 +330,18 @@ async function fileMatch(session, target, currentFolder = session.cwd, token) {
   return null;
 }
 // Word starts, loosely: "test" finds "tests", but "3d" skips hashes and colours such as 3dd2f or #3d3d3d. Keep in sync with media/board.js.
-function searchPatterns(query) {
-  return String(query || '').trim().split(/\s+/).filter(Boolean)
-    .map(word => new RegExp(`(?<![\\p{L}\\p{N}_])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\p{L}*(?![\\p{L}\\p{N}_])`, 'giu'));
+// anywhere: the sidebar search also finds a word inside another one.
+function searchPatterns(query, anywhere = false) {
+  return String(query || '').trim().split(/\s+/).filter(Boolean).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .map(word => new RegExp(anywhere ? word : `(?<![\\p{L}\\p{N}_])${word}\\p{L}*(?![\\p{L}\\p{N}_])`, 'giu'));
 }
 function lastMatch(text, pattern) {
   const match = [...text.matchAll(pattern)].at(-1);
   return match ? { start: match.index, end: match.index + match[0].length } : null;
 }
-async function passages(session, query, targetLine) {
-  const patterns = searchPatterns(query);
+// Returns the messages holding the most of the searched words, so words spread over several messages still lead somewhere.
+async function passages(session, query, targetLine, anywhere = false) {
+  const patterns = searchPatterns(query, anywhere);
   const matches = [];
   let previous, line = 0, found;
   for await (const record of transcriptRecords(session.file)) {
@@ -336,19 +350,21 @@ async function passages(session, query, targetLine) {
     if (!message || (message.text === previous?.text && message.role === previous.role)) continue;
     if (found) { found.after = message; break; }
     if (targetLine === line) found = { before:previous, message };
-    if (targetLine === undefined && patterns.length && patterns.every(pattern => message.text.search(pattern) >= 0)) {
-      const offset = lastMatch(message.text, patterns[0]).start;
-      matches.push({ line, label:message.text.slice(Math.max(0,offset-45),offset+155).replace(/\s+/g,' '), description:message.role });
+    const present = targetLine === undefined ? patterns.filter(pattern => message.text.search(pattern) >= 0) : [];
+    if (present.length) {
+      const offset = lastMatch(message.text, present[0]).start, from = Math.max(0, offset - 300), to = offset + 900;
+      matches.push({ line, words:present.length, text:(from ? '…' : '') + message.text.slice(from, to) + (to < message.text.length ? '…' : ''), label:message.text.slice(Math.max(0,offset-45),offset+155).replace(/\s+/g,' '), description:message.role });
     }
     previous = message;
   }
-  return targetLine === undefined ? matches : found;
+  const most = Math.max(0, ...matches.map(match => match.words));
+  return targetLine === undefined ? matches.filter(match => match.words === most) : found;
 }
 function parseSession(provider, file, records, stat, titleEntry) {
   const meta = records.find(r => r.type === 'session_meta')?.payload;
   if (provider === 'codex' && (meta?.source?.subagent || meta?.thread_source?.subagent)) return null;
   if (provider === 'claude' && records.some(r => r.isSidechain === true)) return null;
-  const id = provider === 'codex' ? meta?.id || meta?.session_id || path.basename(file).match(/([a-f0-9-]{36})\.jsonl$/i)?.[1] : records.find(r => r.sessionId)?.sessionId || path.basename(file, '.jsonl');
+  const id = provider === 'codex' ? meta?.id || meta?.session_id || path.basename(file).match(/([a-f0-9-]{36})\.jsonl(?:\.zst)?$/i)?.[1] : records.find(r => r.sessionId)?.sessionId || path.basename(file, '.jsonl');
   if (!UUID.test(id || '')) return null;
   const cwd = meta?.cwd || records.find(r => typeof r.cwd === 'string')?.cwd || '';
   const messages = [];
@@ -381,18 +397,31 @@ function parseSession(provider, file, records, stat, titleEntry) {
     updatedAt, preview: (messages.at(-1)?.text || '').slice(0, 700),
     fileEvidence: history.files, searchText: [...history.parts].join('\n'), usage: usageSummary(history), messages: messages.slice(-12), file, sampled: stat.size > 384 * 1024 };
 }
+// A compressed file has no seekable tail, so it is streamed once, keeping only its two ends. quick stops after the head.
+async function sampleCompressed(file, quick) {
+  const headSize = 256 * 1024, tailSize = 128 * 1024;
+  let size = 0, head = Buffer.alloc(0), tail = Buffer.alloc(0);
+  for await (const chunk of transcriptStream(file)) {
+    const room = headSize - head.length;
+    if (room > 0) head = Buffer.concat([head, chunk.subarray(0, room)]);
+    if (chunk.length > room) tail = Buffer.concat([tail, chunk.subarray(Math.max(0, room))]).subarray(-tailSize);
+    size += chunk.length;
+    if (quick && size > headSize + tailSize) { size = Infinity; tail = Buffer.alloc(0); break; }
+  }
+  return { size, records: sampledRecords(head, tail, size) };
+}
+function sampledRecords(head, tail, size) {
+  if (head.length + tail.length === size) return parseLines(Buffer.concat([head, tail]).toString());
+  const h = head.toString(), t = tail.toString();
+  return [...parseLines(h.slice(0, h.lastIndexOf('\n'))), { type: 'atlas_sample_gap' }, ...parseLines(t.slice(t.indexOf('\n') + 1))];
+}
 async function sample(file, size) {
   const handle = await fs.open(file, 'r');
   try {
     const headSize = Math.min(size, 256 * 1024), tailStart = Math.max(headSize, size - 128 * 1024);
     const head = Buffer.alloc(headSize); await handle.read(head, 0, headSize, 0);
-    if (headSize === size) return parseLines(head.toString());
     const tail = Buffer.alloc(size - tailStart); await handle.read(tail, 0, tail.length, tailStart);
-    const h = head.toString(), t = tail.toString();
-    if (tailStart === headSize) return parseLines(Buffer.concat([head, tail]).toString());
-    const headRecords = parseLines(h.slice(0, h.lastIndexOf('\n')));
-    const tailRecords = parseLines(t.slice(t.indexOf('\n') + 1));
-    return [...headRecords, { type: 'atlas_sample_gap' }, ...tailRecords];
+    return sampledRecords(head, tail, size);
   } finally { await handle.close(); }
 }
 async function appendedActivity(file, offset, stat, previous) {
@@ -415,7 +444,7 @@ async function walk(folder, depth = 0) {
     if (entry.isSymbolicLink() || entry.name === 'subagents') continue;
     const file = path.join(folder, entry.name);
     if (entry.isDirectory()) files.push(...await walk(file, depth + 1));
-    else if (entry.name.endsWith('.jsonl') && !entry.name.startsWith('agent-')) files.push(file);
+    else if (/\.jsonl(\.zst)?$/.test(entry.name) && !entry.name.startsWith('agent-')) files.push(file);
   }
   return files;
 }
@@ -426,15 +455,18 @@ class SessionIndex {
   async readSession(provider, file, stat, quick = false) {
     let cached = this.cache.get(file);
     if (!cached || cached.mtime !== stat.mtimeMs || cached.size !== stat.size || (cached.partial && !quick)) {
-      const session = parseSession(provider, file, await sample(file, stat.size), stat);
+      const { size, records } = compressed(file) ? await sampleCompressed(file, quick) : { size: stat.size, records: await sample(file, stat.size) };
+      const session = parseSession(provider, file, records, { mtimeMs: stat.mtimeMs, birthtimeMs: stat.birthtimeMs, size });
       let history, partial = false;
       if (session?.sampled && quick && !cached?.history) partial = true;
       else if (session?.sampled) {
         // Transcripts are append-only; a shrink or a different session in the file starts over.
         history = cached?.history;
-        if (!history || cached.session?.id !== session.id || stat.size < history.offset) history = { parts:new Set(), files:new Map(), cwd:session.cwd, offset:0 };
-        await indexAppended(history, provider, file, stat.size);
+        if (!history || cached.session?.id !== session.id || compressed(file) || size < history.offset) history = { parts:new Set(), files:new Map(), cwd:session.cwd, offset:0 };
+        await indexAppended(history, provider, file, size);
         session.searchText = [...history.parts].join('\n');
+        // The sampled tail can hold nothing but tool output; the full read knows the last message.
+        if (history.last) session.preview = history.last.slice(0, 700);
         session.fileEvidence = history.files;
         session.usage = usageSummary(history);
       }
@@ -470,7 +502,7 @@ class SessionIndex {
         try {
           const stat = await fs.stat(session.file);
           const latest = await this.readSession(session.provider, session.file, stat, true);
-          if (latest?.id === session.id) return { ...session, activeFiles: latest.activeFiles, activeTurnSignal: latest.activeTurnSignal, activeTurnAt: latest.activeTurnAt, activeTurnClosed: latest.activeTurnClosed, question: latest.question, lastWriteAt: latest.lastWriteAt };
+          if (latest?.id === session.id) return { ...session, preview: latest.preview, activeFiles: latest.activeFiles, activeTurnSignal: latest.activeTurnSignal, activeTurnAt: latest.activeTurnAt, activeTurnClosed: latest.activeTurnClosed, question: latest.question, lastWriteAt: latest.lastWriteAt };
         } catch { /* Keep the prior observation during rotation or a partial write. */ }
         return session;
       })));

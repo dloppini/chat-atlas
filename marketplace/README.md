@@ -14,16 +14,16 @@ Analysis uses local Git and the TypeScript compiler shipped with compatible desk
 
 ### Connect agents (MCP)
 
-Claude Code and Codex can query the same evidence through Chat Atlas's MCP server, and use it to find code with fewer tokens than searching and reading whole files. Choose **Connect agents** in Engineering, then start a new agent session. Node.js must be on PATH, and only local VS Code windows are supported.
+Claude Code and Codex can query the same evidence through Chat Atlas's MCP server, and use it to find code with fewer tokens than searching and reading whole files. Select **Connect** in the sidebar prompt, which appears while Claude Code or Codex is installed but not connected, or switch an agent on in **Features**. Then start a new chat. Node.js must be on PATH, and only local VS Code windows are supported.
 
-Agents tend to keep using their built-in search unless told otherwise. **Connect agents** therefore also adds a short navigation section to your global agent instructions: `CLAUDE.md` in your Claude folder and `AGENTS.md` in your Codex folder. The section sits between `<!-- chat-atlas:start -->` and `<!-- chat-atlas:end -->` markers. Chat Atlas only appends this section to the end of the file and never rewrites what is already there. If the markers are already present, connecting again leaves the file untouched, so you can edit the section freely. Delete the marked block to remove it.
+Agents tend to keep using their built-in search unless told otherwise. Connecting therefore also adds a short navigation section to your global agent instructions: `CLAUDE.md` in your Claude folder and `AGENTS.md` in your Codex folder. The section sits between `<!-- chat-atlas:start -->` and `<!-- chat-atlas:end -->` markers. Chat Atlas only appends this section to the end of the file and never rewrites what is already there. If the markers are already present, connecting again leaves the file untouched, so you can edit the section freely. Delete the marked block to remove it.
 
 The server runs on your machine. VS Code itself does not host it. Chat Atlas writes a small launcher file to its VS Code storage folder and registers it with each agent's own command-line tool (`claude mcp add` and `codex mcp add`). From then on, the agent starts the server as a child process at the beginning of each session. They exchange JSON-RPC messages over stdin and stdout. No port is opened and no network request is made.
 
 ```
  VS Code ─ Chat Atlas extension
    │ 1. writes launcher      globalStorage/…/mcp-server.js
-   │ 2. Connect agents  ──►  claude mcp add / codex mcp add
+   │ 2. Connect         ──►  claude mcp add / codex mcp add
    ▼                         (user-scope agent config)
  Claude Code / Codex
    │ 3. new session: spawns  node mcp-server.js
@@ -56,7 +56,7 @@ Open **Features** (the sliders icon in the header) and choose **Agent skills** t
 
 - Set **Chat Atlas: Claude Tile Action** to **terminal** to focus an integrated terminal when you select a Claude chat title. Details also lets you explicitly open the chat window or start a hidden terminal.
 - Choose **Details > Browse files in VS Code** to inspect a chat's working folder. Workspace folders open in Explorer. External folders appear in **Chat Atlas Files** in the same Explorer sidebar. Use its refresh button after files change.
-- After moving or renaming a working folder, select the old project and choose **Reconnect folder**. Browse to its current location. Atlas keeps card notes and uses the original session ID to resume. Claude's terminal can find that ID across projects. Provider history files stay in place.
+- After moving or renaming a working folder, right-click the old project and choose **Reconnect Folder…**. Browse to its current location. Atlas keeps card notes and uses the original session ID to resume. Claude's terminal can find that ID across projects. Provider history files stay in place.
 - On Windows, run **Chat Atlas: Enable Windows Explorer Project Menu** once. Right-click a folder or its background and choose **Create Chat Atlas project here** (under **Show more options** on Windows 11). Review the name and folder in the board, then create the project. Registration is per Windows user. Run **Chat Atlas: Remove Windows Explorer Project Menu** to uninstall the menu.
 
 
@@ -67,7 +67,7 @@ Open **Features** (the sliders icon in the header) and choose **Agent skills** t
 - Hide or restore project entries. Sort projects alphabetically or arrange them manually by dragging or Alt+Up/Down.
 - Move tasks between projects while keeping the current project selected and sidebar visibility unchanged.
 - Browse Timeline as a date-grouped list, or organize cards in Workflow and Topics. Each card shows when it was last active; choose **Sort → Last updated** to put the most recently active chats first. Resize the project sidebar on desktop; on narrow screens, open Projects from the workspace heading.
-- Pin conversations, add notes, and mark tasks Done. Completion can be reversed.
+- Pin conversations, add notes, and mark tasks Done. Completion can be reversed. The check button in a Claude Code or Codex chat tab marks that chat Done without opening the board.
 - Preview the latest message and reopen conversations through an installed provider extension or its command-line tool.
 - Browse for an existing project folder during creation or link it later. The project page shows its linked path and retains assigned conversations.
 - See a running spinner and frame for unfinished tasks. Activity checks update every two seconds; completion and interruption stop the indicator when detected. The inactivity timeout is configurable.
@@ -89,7 +89,7 @@ Stage or unstage the selected file from its diff toolbar, or use **Stage all / U
 
 For Azure DevOps Services repositories, **Create PR** opens the Azure PR creation form with the source branch selected. Push the branch first, then choose the target, title, description and reviewers in your authenticated browser and submit there. Azure HTTPS and SSH remotes are supported; choose the **PR remote** when more than one remote is configured. Self-hosted Azure DevOps Server is not detected.
 
-Cross-project Claude tabs require verified Windows Claude Code bundles 2.1.323 and 2.1.325 through 2.1.330, 2.1.332 and 2.1.334. Atlas opens these tabs beside the board and reuses the side group. A temporary directory bridge leaves installed Claude files and project settings unchanged. Unknown builds are rejected pending compatibility validation. Native tab restoration after a VS Code restart is not covered; retrieve saved chats through Atlas.
+Cross-project Claude tabs support Windows Claude Code bundles 2.1.323 and 2.1.325 through 2.1.330, 2.1.332 and 2.1.334, and any newer build whose panel directory code is unchanged (checked with 2.1.353 and 2.1.354). Atlas opens these tabs beside the board and reuses the side group. A temporary directory bridge leaves installed Claude files and project settings unchanged. A build that changed that code is rejected before opening. Native tab restoration after a VS Code restart is not covered; retrieve saved chats through Atlas.
 
 ## Local data
 
@@ -110,6 +110,6 @@ Released under the MIT license included in LICENSE.txt.
 ### Pick up and hand off work
 
 - Right-click a local file in Explorer and choose **Chat Atlas: Find Chats for This File**. Select a result to resume the chat. Recorded edit and read actions appear before path mentions.
-- Open a project and choose **Project pickup** for chats with a running task and those marked In progress or Waiting. Edit the next step in the chat’s handoff note.
-- Search matches the start of words in a chat's messages, title and note, so `test` finds "tests" and "testing", while `3D` does not match hashes or colours such as `3dd2f`. Choose **Last match** on a result to open the last message containing the words, with the messages on either side, in an editor; **Find passage…** in Details lists every match, newest first.
+- Right-click a project and choose **Project Pickup** for chats with a running task and those marked In progress or Waiting. Edit the next step in the chat’s handoff note.
+- Search matches the start of words in a chat's messages, title and note, so `test` finds "tests" and "testing", while `3D` does not match hashes or colours such as `3dd2f`. Each result shows the words where they were found. Select that line to list every matching message in Details, newest first; for a Claude chat, **Find in Claude chat** copies the words and opens the find box in its tab. The sidebar search works the same way and also finds words inside other words. **Find passage…** in Details opens one match with its surrounding messages in an editor.
 - In Details, choose **Hand off…**, select an excerpt or write a decision, choose file paths, and enter the next step. Review the preview, then **Copy and open chat**. Paste into the new provider draft and send. Atlas links the chats in Details when it indexes the opening message with the source line.

@@ -3,8 +3,9 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
+const zlib = require('node:zlib');
 const path = require('node:path');
-const { classify, parseSession, reconcile, SessionIndex, sample, publicSessions } = require('../src/core');
+const { classify, parseSession, reconcile, SessionIndex, sample, publicSessions, passages } = require('../src/core');
 const { openNativeSession, openNewProjectChat } = require('../src/providers');
 const { usagePrice, usageCost, formatTokens, activityAge, canonicalProjectPath, originalProjectKey, projectGroupKey, projectCatalog, linkProjectFolder, remapProjectKeys, effectiveSubfolder, groupSubfolders, groupProjects, resolveProjectSelection, orderedProjects, moveProject } = require('../media/projects');
 const id = '12345678-1234-1234-1234-123456789abc';
@@ -18,8 +19,8 @@ test('Search index includes older messages and text beyond the detail truncation
     const records = [meta, prompt('Opening request'), answer('x'.repeat(13000) + ' HiddenNeedle'), ...Array.from({ length: 15 }, (_, i) => prompt(`Follow up ${i}`))];
     const input = provider === 'codex' ? records : records.slice(1).map(r => ({ type: r.payload.role, sessionId: id, message: { content: r.payload.content } }));
     const session = parseSession(provider, `${id}.jsonl`, input, stat);
-    assert.ok(session.searchText.includes('hiddenneedle'));
-    assert.ok(session.searchText.includes('opening request'));
+    assert.ok(session.searchText.toLowerCase().includes('hiddenneedle'));
+    assert.ok(session.searchText.toLowerCase().includes('opening request'));
     assert.ok(!session.messages.some(m => m.text.includes('HiddenNeedle')));
     const published = publicSessions([session], reconcile([session], {}))[0];
     assert.equal(published.searchText, session.searchText);
@@ -30,7 +31,43 @@ test('Search includes Codex event-only prompts and replies', () => {
   const event = (type, message) => ({ type: 'event_msg', payload: { type, message } });
   const records = [meta, prompt('Opening'), event('user_message', 'Opening'), event('user_message', 'Rare prompt'), event('agent_message', 'Rare reply')];
   const session = parseSession('codex', id + '.jsonl', records, stat);
-  assert.equal(session.searchText, 'opening\nrare prompt\nrare reply');
+  assert.equal(session.searchText, 'Opening\nRare prompt\nRare reply');
+});
+test('The preview is the last message even when only tool output follows it, and live checks update it', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'atlas-last-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, `${id}.jsonl`);
+  const padding = { type: 'tool-output', value: 'x'.repeat(280000) };
+  await fs.writeFile(file, [meta, prompt('Opening request'), padding, answer('Last words'), padding].map(JSON.stringify).join('\n') + '\n');
+  const index = new SessionIndex();
+  const session = await index.readSession('codex', file, await fs.stat(file));
+  assert.equal(session.preview, 'Last words');
+  await fs.appendFile(file, JSON.stringify(answer('Newer words')) + '\n');
+  const [live] = await index.refreshActivity([session]);
+  assert.equal(live.preview, 'Newer words');
+});
+test('Compressed Codex transcripts are listed and read like plain ones', { skip: !zlib.zstdCompressSync }, async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'atlas-zst-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const sessions = path.join(dir, 'sessions'), plain = path.join(dir, `${id}.jsonl`), file = path.join(sessions, `${id}.jsonl.zst`);
+  await fs.mkdir(sessions);
+  const time = new Date('2026-11-09T12:00:00Z');
+  for (const filler of [10, 280000]) {
+    const padding = { type: 'tool-output', value: 'x'.repeat(filler) };
+    const text = [meta, prompt('Opening request'), padding, answer('MiddleOnlyNeedle'), padding, answer('Latest reply')].map(JSON.stringify).join('\n') + '\n';
+    await fs.writeFile(plain, text); await fs.writeFile(file, zlib.zstdCompressSync(text));
+    await fs.utimes(plain, time, time); await fs.utimes(file, time, time);
+    const index = new SessionIndex(), options = { codexHome: dir, claudeHome: path.join(dir, 'absent') };
+    const quick = await index.scan({ ...options, quick: true });
+    assert.equal(quick.sessions[0]?.title, 'Opening request');
+    const { sessions: [session], errors } = await index.scan(options);
+    const { file: _plain, ...expected } = await new SessionIndex().readSession('codex', plain, await fs.stat(plain));
+    const { file: found, ...actual } = session;
+    assert.equal(found, file); assert.deepEqual(errors, []); assert.deepEqual(actual, expected);
+    assert.equal((await passages(session, 'MiddleOnlyNeedle')).length, 1);
+  }
+  await fs.writeFile(file, 'not zstd');
+  assert.match((await new SessionIndex().scan({ codexHome: dir, claudeHome: path.join(dir, 'absent') })).errors[0], /1 conversation files could not be read/);
 });
 test('Search reads the omitted middle of large transcripts, caches it and updates after append', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'atlas-search-'));
@@ -41,23 +78,23 @@ test('Search reads the omitted middle of large transcripts, caches it and update
   const index = new SessionIndex();
   const first = await index.readSession('codex', file, await fs.stat(file));
   assert.equal(first.sampled, true);
-  assert.ok(first.searchText.includes('middleonlyneedle'));
+  assert.ok(first.searchText.toLowerCase().includes('middleonlyneedle'));
   assert.ok(!first.messages.some(m => m.text.includes('MiddleOnlyNeedle')));
   assert.equal(await index.readSession('codex', file, await fs.stat(file)), first);
   await fs.appendFile(file, JSON.stringify(prompt('AppendedNeedle')) + '\n');
   const next = await index.readSession('codex', file, await fs.stat(file));
-  assert.ok(next.searchText.includes('middleonlyneedle'));
-  assert.ok(next.searchText.includes('appendedneedle'));
+  assert.ok(next.searchText.toLowerCase().includes('middleonlyneedle'));
+  assert.ok(next.searchText.toLowerCase().includes('appendedneedle'));
   // Appends are indexed incrementally: a half-written line waits for its newline, and usage is not counted twice.
   const usage = { type: 'event_msg', timestamp: '2026-10-01T12:05:00Z', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } } } };
   const line = JSON.stringify(prompt('SplitNeedle'));
   await fs.appendFile(file, JSON.stringify(usage) + '\n' + line.slice(0, 20));
   const partial = await index.readSession('codex', file, await fs.stat(file));
-  assert.ok(!partial.searchText.includes('splitneedle'));
+  assert.ok(!partial.searchText.toLowerCase().includes('splitneedle'));
   await fs.appendFile(file, line.slice(20) + '\n');
   const done = await index.readSession('codex', file, await fs.stat(file));
   const fresh = await new SessionIndex().readSession('codex', file, await fs.stat(file));
-  assert.ok(done.searchText.includes('splitneedle'));
+  assert.ok(done.searchText.toLowerCase().includes('splitneedle'));
   assert.equal(done.searchText, fresh.searchText);
   assert.deepEqual(done.usage, fresh.usage);
   assert.equal(done.usage.days[0].output, 5);

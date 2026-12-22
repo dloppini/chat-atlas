@@ -18,7 +18,7 @@ async page => {
         });
         if(geometry.overflow||geometry.left<0||geometry.right>width)throw Error('Features menu leaves the viewport '+JSON.stringify({width,l:geometry.left,r:geometry.right,o:geometry.overflow}));
         if(new Set(geometry.rows.map(r=>r.controlRight)).size!==1)throw Error('Feature controls are not right-aligned');
-        if(!geometry.rows.find(r=>r.name.startsWith('Agent tools')).on)throw Error('Connected MCP row is not marked active');
+        if(!geometry.rows.find(r=>r.name==='Connect Claude Code').on||geometry.rows.find(r=>r.name==='Connect Codex').on)throw Error('Connected MCP row is not marked active');
         if(width===390&&geometry.rows.some(r=>r.helpH<44))throw Error('Small help touch target');
         const help=surface.getByRole('button',{name:'About Behind-main alerts'});await help.hover();
         await surface.waitForFunction(()=>getComputedStyle(document.getElementById('feature-behind-help')).opacity==='1');

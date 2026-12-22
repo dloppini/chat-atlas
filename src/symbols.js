@@ -9,6 +9,13 @@ const scriptSource = /\.[cm]?[jt]sx?$/i;
 const noise = /(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|[^/]+\.min\.\w+|[^/]+\.map)$/i;
 const maxText = 2 * 1024 * 1024;
 
+// The root is a real path, so a file named through a symlink or junction is resolved before it is compared.
+async function repoRelative(root, file) {
+  const outside = rel => rel.startsWith('..') || path.isAbsolute(rel);
+  if (path.isAbsolute(file)) file = path.relative(root, outside(path.relative(root, file)) ? await fs.realpath(file).catch(() => file) : file);
+  return file.split(path.sep).join('/').replace(/^\.\//, '');
+}
+
 function createSymbols(ts) {
   const files = new Map(); // absolute path -> { key, text, symbols }
   const roots = new Map();
@@ -60,7 +67,6 @@ function createSymbols(ts) {
     }
   }
 
-  const relative = (root, file) => (path.isAbsolute(file) ? path.relative(root, file) : file).split(path.sep).join('/').replace(/^\.\//, '');
   const range = s => s.line === s.end ? `${s.line}` : `${s.line}-${s.end}`;
 
   return {
@@ -91,7 +97,7 @@ function createSymbols(ts) {
 
     async outline({ file, folder, depth = 1, filter, limit = 150 }) {
       if (typeof file !== 'string' || !file) throw new Error('file is required.');
-      const root = await rootOf(folder), rel = relative(root, file), entry = await load(root, rel);
+      const root = await rootOf(folder), rel = await repoRelative(root, file), entry = await load(root, rel);
       if (!entry) throw new Error(`${rel} is not a readable text file in ${root}.`);
       const lower = typeof filter === 'string' && filter.toLowerCase();
       const all = symbolsOf(rel, entry);
@@ -201,4 +207,4 @@ function tsSymbols(ts, file, text) {
   return out;
 }
 
-module.exports = { createSymbols, globTest, tsSymbols };
+module.exports = { repoRelative, createSymbols, globTest, tsSymbols };

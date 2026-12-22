@@ -28,9 +28,16 @@ async page => {
   if(/asks you/.test(await page.locator('#summary').textContent()))throw Error('Summary not updated by activity message');
   await page.evaluate(key => window.dispatchEvent(new MessageEvent('message', {data: {type:'activity', sessions:[{key, running:false, attention:'question'}]}})), key);
   if(await page.locator('.card.asks').count()!==1)throw Error('Badge not restored by activity message');
+  // The review count opens the finished chat.
+  await page.getByRole('button',{name:'1 ready to review',exact:true}).click();
+  const finished=await page.locator('.card:has(.attention.finished)').getAttribute('data-key');
+  if(!await page.evaluate(key=>window.atlasMessages.some(m=>m.type==='open'&&m.key===key),finished))throw Error('Review count did not open the finished chat');
   // Project pickup lists questions first.
   await page.getByRole('button',{name:/^Race Studio, 5 conversations/}).click();
-  await page.getByRole('button',{name:'Project pickup',exact:true}).click();
+  const menu=await page.evaluate(()=>['.project-entry:has(.nav.active)','#project-folder-path'].map(q=>JSON.parse(document.querySelector(q).dataset.vscodeContext)));
+  if(menu.some(m=>m.webviewSection!=='projectFolder'||m.projectKey!==menu[0].projectKey))throw Error('Project menu context: '+JSON.stringify(menu));
+  // VS Code shows the right-click menu; its Project Pickup command posts this message.
+  await page.evaluate(projectKey=>window.dispatchEvent(new MessageEvent('message',{data:{type:'projectPickup',projectKey}})),menu[0].projectKey);
   const groups=await page.locator('#pickup-list h3').allTextContents();
   if(JSON.stringify(groups.slice(0,2))!==JSON.stringify(['Asks you','Finished']))throw Error('Pickup groups: '+groups.join(','));
   await page.screenshot({path:'output/playwright/attention-pickup.png'});

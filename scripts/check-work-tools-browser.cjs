@@ -15,10 +15,10 @@ async page => {
     await page.setViewportSize({width,height:900});
     for (const theme of ['pearl','dark']) {
       await page.evaluate(theme => dispatchEvent(new MessageEvent('message',{data:{type:'theme',theme}})),theme);
-      await page.locator('#pickup').click();
+      await page.evaluate(()=>dispatchEvent(new MessageEvent('message',{data:{type:'projectPickup',projectKey:JSON.parse(document.querySelector('#project-folder-path').dataset.vscodeContext).projectKey}})));
       await page.locator('#pickup-list').getByText('Verify focus in the drawer').waitFor();
       if ([390,1440].includes(width)) await page.screenshot({path:'output/playwright/pickup-'+width+'-'+theme+'.png'});
-      await page.locator('#pickup-list button').first().click();
+      await page.locator('.pickup-row').filter({hasText:'Verify focus in the drawer'}).getByRole('button').click();
       await page.locator('#detail-excerpts .excerpt').first().waitFor();
       await page.locator('.linked-chat').first().waitFor();
       await page.getByRole('button',{name:/^Hand off/}).click();
@@ -38,10 +38,12 @@ async page => {
       await page.locator('#handoff-dialog').waitFor({state:'hidden'});
       await page.getByRole('button',{name:'Close details'}).click();
       await page.locator('#search').fill('dashboard');
-      await page.getByRole('button',{name:/^Find matching passages/}).first().click();
-      await page.waitForFunction(() => window.atlasMessages.some(m => m.type === 'passages' && m.query === 'dashboard'));
+      await page.getByRole('button',{name:/^Show where “dashboard” appears in/}).first().click();
+      await page.waitForFunction(() => window.atlasMessages.some(m => m.type === 'matches' && m.query === 'dashboard'));
+      await page.locator('#detail-matches .search-hit').first().waitFor();
       if (await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)) throw Error('Search results overflow at '+width);
       if ([390,1440].includes(width)) await page.screenshot({path:'output/playwright/passages-'+width+'-'+theme+'.png'});
+      await page.getByRole('button',{name:'Close details'}).click();
       await page.locator('#search').clear();
     }
   }

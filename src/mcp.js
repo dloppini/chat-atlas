@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const readline = require('node:readline');
 const { readEngineeringGit } = require('./git');
-const { createSymbols } = require('./symbols');
+const { createSymbols, repoRelative } = require('./symbols');
 const { architectureMap, indexFiles, queryGraph } = require('./engineering-graph');
 
 const { version } = require('../package.json');
@@ -76,7 +76,6 @@ function createTools(ts, cwd = process.cwd()) {
   }
   const header = ({ repo, graph, time, cached }) => ({ repository: repo.root, branch: repo.branch || 'unborn', head: repo.head || 'unborn', uncommitted: repo.counts,
     snapshot: time, cached, typescript: graph.engine || 'unavailable: JS/TS imports and complexity are not analyzed', partial: graph.summary.partial });
-  const relative = (repo, file) => (path.isAbsolute(file) ? path.relative(repo.root, file) : file).split(path.sep).join('/').replace(/^\.\//, '');
   return {
     async quality_report(args) {
       const current = await snapshot(args);
@@ -85,7 +84,7 @@ function createTools(ts, cwd = process.cwd()) {
     },
     async file_impact(args) {
       if (typeof args.file !== 'string' || !args.file) throw new Error('file is required.');
-      const current = await snapshot(args), file = relative(current.repo, args.file);
+      const current = await snapshot(args), file = await repoRelative(current.repo.root, args.file);
       if (!current.graph.nodes.includes(file)) {
         const name = path.posix.basename(file).toLowerCase();
         const similar = current.graph.nodes.filter(node => node.toLowerCase().endsWith(name)).slice(0, 10);
@@ -95,7 +94,7 @@ function createTools(ts, cwd = process.cwd()) {
       return { ...header(current), ...impact, coverage };
     },
     async architecture(args) {
-      const current = await snapshot(args), folder = typeof args.folder === 'string' ? relative(current.repo, args.folder).replace(/\/+$/, '') : '';
+      const current = await snapshot(args), folder = typeof args.folder === 'string' ? (await repoRelative(current.repo.root, args.folder)).replace(/\/+$/, '') : '';
       if (folder && !current.graph.nodes.some(node => node.startsWith(folder + '/'))) throw new Error(`${folder} has no indexed files.`);
       return { ...header(current), ...architectureMap(current.graph, folder) };
     },

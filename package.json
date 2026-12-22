@@ -2,7 +2,7 @@
   "name": "lpx-conversation-board",
   "displayName": "Chat Atlas by LPX",
   "description": "A local conversation organizer with project filters, topic boards, workflow status, and a timeline.",
-  "version": "0.1.63",
+  "version": "0.1.69",
   "publisher": "lpx",
   "author": {
     "name": "LPX"
@@ -48,12 +48,41 @@
   "contributes": {
     "commands": [
       {
+        "command": "chatAtlas.openProjectFolder",
+        "title": "Open in Explorer"
+      },
+      {
+        "command": "chatAtlas.openProjectTerminal",
+        "title": "Open in Terminal"
+      },
+      {
+        "command": "chatAtlas.projectPickup",
+        "title": "Project Pickup"
+      },
+      {
+        "command": "chatAtlas.renameProject",
+        "title": "Rename Project…"
+      },
+      {
+        "command": "chatAtlas.linkProjectFolder",
+        "title": "Link Folder…"
+      },
+      {
+        "command": "chatAtlas.reconnectProjectFolder",
+        "title": "Reconnect Folder…"
+      },
+      {
         "command": "chatAtlas.selectProject",
         "title": "Chat Atlas: Select Project"
       },
       {
         "command": "chatAtlas.findChatsForFile",
         "title": "Chat Atlas: Find Chats for This File"
+      },
+      {
+        "command": "chatAtlas.markChatDone",
+        "title": "Chat Atlas: Mark Chat as Done",
+        "icon": "$(check)"
       },
       {
         "command": "chatAtlas.open",
@@ -239,13 +268,13 @@
               "input": 10,
               "output": 50,
               "cacheWrite": 12.5,
-              "cacheRead": 1.0
+              "cacheRead": 1
             },
             "claude-fable-5": {
               "input": 10,
               "output": 50,
               "cacheWrite": 12.5,
-              "cacheRead": 1.0
+              "cacheRead": 1
             },
             "claude-opus-5-5": {
               "input": 4,
@@ -333,6 +362,38 @@
       ]
     },
     "menus": {
+      "webview/context": [
+        {
+          "command": "chatAtlas.openProjectFolder",
+          "when": "webviewId == 'chatAtlas.board' && webviewSection == 'projectFolder'",
+          "group": "navigation@1"
+        },
+        {
+          "command": "chatAtlas.openProjectTerminal",
+          "when": "webviewId == 'chatAtlas.board' && webviewSection == 'projectFolder'",
+          "group": "navigation@2"
+        },
+        {
+          "command": "chatAtlas.projectPickup",
+          "when": "webviewId == 'chatAtlas.board' && webviewSection =~ /^project/",
+          "group": "1_project@1"
+        },
+        {
+          "command": "chatAtlas.renameProject",
+          "when": "webviewId == 'chatAtlas.board' && webviewSection =~ /^project/",
+          "group": "1_project@2"
+        },
+        {
+          "command": "chatAtlas.linkProjectFolder",
+          "when": "webviewId == 'chatAtlas.board' && webviewSection == 'projectUnlinked'",
+          "group": "1_project@3"
+        },
+        {
+          "command": "chatAtlas.reconnectProjectFolder",
+          "when": "webviewId == 'chatAtlas.board' && webviewSection == 'projectFolder'",
+          "group": "1_project@3"
+        }
+      ],
       "explorer/context": [
         {
           "command": "chatAtlas.findChatsForFile",
@@ -361,6 +422,34 @@
       ],
       "commandPalette": [
         {
+          "command": "chatAtlas.markChatDone",
+          "when": "activeWebviewPanelId == 'claudeVSCodePanel' || activeCustomEditorId == 'chatgpt.conversationEditor'"
+        },
+        {
+          "command": "chatAtlas.openProjectFolder",
+          "when": "false"
+        },
+        {
+          "command": "chatAtlas.openProjectTerminal",
+          "when": "false"
+        },
+        {
+          "command": "chatAtlas.projectPickup",
+          "when": "false"
+        },
+        {
+          "command": "chatAtlas.renameProject",
+          "when": "false"
+        },
+        {
+          "command": "chatAtlas.linkProjectFolder",
+          "when": "false"
+        },
+        {
+          "command": "chatAtlas.reconnectProjectFolder",
+          "when": "false"
+        },
+        {
           "command": "chatAtlas.refreshFiles",
           "when": "chatAtlas.browsingFiles"
         },
@@ -382,6 +471,11 @@
         }
       ],
       "editor/title": [
+        {
+          "command": "chatAtlas.markChatDone",
+          "when": "activeWebviewPanelId == 'claudeVSCodePanel' || activeCustomEditorId == 'chatgpt.conversationEditor'",
+          "group": "navigation"
+        },
         {
           "command": "chatAtlas.openRendered",
           "when": "resourceScheme == file && resourceExtname =~ /^.(html?|md)$/i && !activeCustomEditorId",
@@ -407,7 +501,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.js",
-    "check": "node --check src/extension.js && node --check src/engineering.js && node --check src/engineering-graph.js && node --check src/mcp.js && node --check src/symbols.js && node --check src/file-brief.js && node --check src/git.js && node --check src/core.js && node --check src/claude-tabs.js && node --check src/providers.js && node --check src/codex-chat.js && node --check media/board.js && node --check media/projects.js && node --check scripts/preview.js && node --check scripts/package.js",
+    "check": "node --check src/extension.js && node --check src/engineering.js && node --check src/engineering-graph.js && node --check src/mcp.js && node --check src/symbols.js && node --check src/file-brief.js && node --check src/git.js && node --check src/core.js && node --check src/claude-tabs.js && node --check src/chat-process.js && node --check src/providers.js && node --check src/codex-chat.js && node --check media/board.js && node --check media/projects.js && node --check scripts/preview.js && node --check scripts/package.js",
     "package": "node scripts/package.js",
     "preview": "node scripts/preview.js"
   },

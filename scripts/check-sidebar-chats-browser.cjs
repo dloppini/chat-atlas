@@ -5,12 +5,14 @@ async page => {
   await page.waitForSelector('.project-chat');
   if (await page.locator('#subfolder-toggle').count()) throw Error('Subfolder toggle still present');
   const groups = await page.evaluate(() => [...document.querySelectorAll('#projects .project-entry')].map(row => {
-    const chats = []; for (let n = row.nextElementSibling; n && n.classList.contains('project-chat'); n = n.nextElementSibling) chats.push(n);
+    const chats = []; for (let n = row.nextElementSibling; n && n.classList.contains('project-chat'); n = n.nextElementSibling) if (!n.classList.contains('project-chat-more')) chats.push(n);
     const side = document.querySelector('#project-sidebar').getBoundingClientRect();
-    return { count: Number(row.querySelector('.project-count').textContent), chats: chats.length,
+    // Done chats leave the recent list, so a project shows up to four of its open chats.
+    const open = data.sessions.filter(s => projectGroupKey(s) === row.dataset.project && s.status !== 'Done');
+    return { count: open.length, chats: chats.length, doneShown: chats.some(n => !open.some(s => s.key === n.querySelector('.nav').dataset.chat)),
       inside: chats.every(n => n.getBoundingClientRect().right <= side.right + 1), heights: [...new Set(chats.map(n => Math.round(n.getBoundingClientRect().height)))] };
   }));
-  for (const g of groups) if (g.chats !== Math.min(4, g.count) || !g.inside || g.heights.length > 1) throw Error('Sidebar chats: ' + JSON.stringify(groups));
+  for (const g of groups) if (g.chats !== Math.min(4, g.count) || g.doneShown || !g.inside || g.heights.length > 1) throw Error('Sidebar chats: ' + JSON.stringify(groups));
   const shots = [];
   for (const theme of ['dark','pearl']) { await page.evaluate(theme => window.dispatchEvent(new MessageEvent('message',{data:{type:'theme',theme}})), theme);
     if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw Error('Overflow ' + theme);

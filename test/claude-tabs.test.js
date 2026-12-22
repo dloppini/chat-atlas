@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
+const { panelDirectoryCode } = require('../src/claude-tabs');
 const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
 function fixture(extensionPath = 'fixture-claude') {
@@ -107,42 +108,60 @@ test('Cross-project chats reuse a separate Claude group beside the active board'
   assert.equal(f.calls.find(Array.isArray)[3], 3);
 });
 
+// The directory code of Claude 2.1.354, cut to the parts the bridge relies on.
+const panelSource = [
+  'function qt(){return(KH.workspace.workspaceFolders??[]).filter(bP)}',
+  'function bP(e){return e.uri.scheme==="file"||e.uri.scheme==="vscode-remote"&&KH.env.remoteName!==void 0}',
+  'function Gc(e){return Co(e[0]||xCt.homedir())}',
+  'function Co(e){let t=e;try{t=iD.realpathSync(e)}catch{}return process.platform==="darwin"?t.normalize("NFC"):t}',
+  'class P{a(){}setupPanel(e,t,n,r,o,s=!1,i=!1){this.panelFullEditor.set(e,!!r);let c=qvt(o),l=qt().map((E)=>E.uri.fsPath),d=Gc(l),u=1;let p=new tt(this.context,d,this.settings)}}',
+  'gh("claude-vscode.editor.open",async(x,D,H,F,W,J)=>{})'
+].join(';');
+
+async function bridgesDirectory(source, version, extensionPath) {
+  const f = fixture(extensionPath);
+  f.extension.packageJSON.version = version;
+  f.setHash('not-in-the-list');
+  f.fakeFs.promises.readFile = async () => Buffer.from(source);
+  const code = panelDirectoryCode(source);
+  assert.ok(code, 'Claude panel directory construction changed');
+  const panel = vm.runInNewContext(`${code.helpers};({setupPanel(){return ${code.directory};}})`, {
+    [code.vscode]: f.vscode, [code.fs]: f.fakeFs, [code.os]: require('node:os'), process
+  }, { filename: path.resolve(extensionPath || 'fixture-claude', 'extension.js') });
+  let opened = 0;
+  f.vscode.commands.executeCommand = async () => {
+    opened++;
+    assert.equal(panel.setupPanel(), f.target);
+    assert.equal(panel.setupPanel(), f.root, 'only the new tab is redirected');
+  };
+  await f.open(f.vscode, f.extension, f.target, id);
+  await f.open(f.vscode, f.extension, f.target);
+  assert.equal(opened, 2);
+}
+
+test('A newer Claude build is accepted when its panel directory code is unchanged', () => bridgesDirectory(panelSource, '9.9.9'));
+
+test('A newer Claude build is refused when any part of its panel directory code changed', async () => {
+  for (const [from, to] of [
+    ['setupPanel(', 'buildPanel('], ['this.context,d,', 'this.context,z,'], ['iD.realpathSync(e)', 'iD.realpathSync.native(e)'],
+    ['e[0]||', 'e[1]||'], ['workspaceFolders??[]', 'otherFolders??[]'], ['"claude-vscode.editor.open"', '"claude-vscode.open"']
+  ]) {
+    const changed = panelSource.replace(from, to), f = fixture();
+    assert.notEqual(changed, panelSource);
+    f.extension.packageJSON.version = '9.9.9';
+    f.setHash('not-in-the-list');
+    f.fakeFs.promises.readFile = async () => Buffer.from(changed);
+    await assert.rejects(f.open(f.vscode, f.extension, f.target, id), /compatibility update for Claude 9\.9\.9/, from);
+    assert.deepEqual(f.calls, []);
+  }
+});
+
 test('Installed Claude panel directory code works with the bridge', {
   skip: !process.env.CLAUDE_TEST_EXTENSION
 }, async () => {
   const extensionPath = process.env.CLAUDE_TEST_EXTENSION;
-  const filename = path.resolve(extensionPath, 'extension.js');
-  const source = fs.readFileSync(filename, 'utf8');
-  const f = fixture(extensionPath);
-  f.extension.packageJSON = JSON.parse(fs.readFileSync(path.join(extensionPath, 'package.json'), 'utf8'));
-  f.setHash(require('node:crypto').createHash('sha256').update(source).digest('hex'));
-  // Preserve the installed call chain and stack frame while allowing minified names to vary.
-  // 2.1.332 reads folders through a file/remote-scheme filter helper instead of workspaceFolders directly.
-  const setup = source.match(/setupPanel\(e,t,n,r,o,s=!1\)\{this\.panelFullEditor\.set\(e,!!r\);let (?:[\w$]+=[^,;]*,)?([\w$]+)=(?:([\w$]+)\.workspace\.workspaceFolders\?\.map\(\(\w+\)=>\w+\.uri\.fsPath\)\|\|\[\]|([\w$]+)\(\)\.map\(\((\w+)\)=>\4\.uri\.fsPath\)),([\w$]+)=([\w$]+)\(\1\)/);
-  assert.ok(setup, 'Installed panel directory construction changed');
-  const context = {};
-  let folders = '';
-  if (setup[3]) {
-    const list = source.slice(source.indexOf(`function ${setup[3]}(){`)).match(/^function [\w$]+\(\)\{return\(([\w$]+)\.workspace\.workspaceFolders\?\?\[\]\)\.filter\(([\w$]+)\)\}/);
-    assert.ok(list, 'Installed workspace folder helper changed');
-    const filter = source.slice(source.indexOf(`function ${list[2]}(e){`)).match(/^function [\w$]+\(e\)\{return e\.uri\.scheme==="file"\|\|e\.uri\.scheme==="vscode-remote"&&([\w$]+)\.env\.remoteName!==void 0\}/);
-    assert.ok(filter && filter[1] === list[1], 'Installed workspace folder filter changed');
-    folders = `${list[0]};${filter[0]};`;
-    context[list[1]] = f.vscode;
-  } else context[setup[2]] = f.vscode;
-  const directory = source.slice(source.indexOf(`function ${setup[6]}(e){`)).match(/^function [\w$]+\(e\)\{return ([\w$]+)\(e\[0\]\|\|([\w$]+)\.homedir\(\)\)\}/);
-  assert.ok(directory, 'Installed workspace directory helper changed');
-  const canonical = source.slice(source.indexOf(`function ${directory[1]}(e){`)).match(/^function [\w$]+\(e\)\{let t=e;try\{t=([\w$]+)\.realpathSync\(e\)\}catch\{\}return process\.platform==="darwin"\?t\.normalize\("NFC"\):t\}/);
-  assert.ok(canonical, 'Installed realpath helper changed');
-  const panel = vm.runInNewContext(`${canonical[0]};${directory[0]};${folders}({${setup[0]};return ${setup[5]};}})`, {
-    ...context, [canonical[1]]: f.fakeFs, process, [directory[2]]: require('node:os')
-  }, { filename });
-  f.vscode.commands.executeCommand = async () => {
-    assert.equal(panel.setupPanel.call({ panelFullEditor: new Map() }, {}), f.target);
-    assert.equal(f.fakeFs.realpathSync, f.original);
-  };
-  await f.open(f.vscode, f.extension, f.target, id);
-  await f.open(f.vscode, f.extension, f.target);
+  const { version } = JSON.parse(fs.readFileSync(path.join(extensionPath, 'package.json'), 'utf8'));
+  await bridgesDirectory(fs.readFileSync(path.join(extensionPath, 'extension.js'), 'utf8'), version, extensionPath);
 });
 
 test('Claude directory bridge does not redirect a concurrent call outside the initiating async context', async () => {

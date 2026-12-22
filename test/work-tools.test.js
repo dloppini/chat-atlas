@@ -52,6 +52,25 @@ test('Search loosely matches word starts and passages point at the last occurren
   assert.deepEqual(hits.map(hit => hit.label), ['Plan the 3D view','Ship the 3D view']);
 });
 
+test('Claude search covers messages sent mid-turn, skips injected skill text and ranks messages by words found', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'atlas-meta-'));
+  t.after(() => fs.rm(root, {recursive:true,force:true}));
+  const id = 'dddddddd-1111-4111-8111-111111111111', file = path.join(root, id + '.jsonl');
+  const queued = (commandMode, prompt) => ({type:'attachment',sessionId:id,attachment:{type:'queued_command',commandMode,prompt}});
+  await fs.writeFile(file,[
+    {type:'user',sessionId:id,cwd:root,message:{content:'Plan the sidebar'}},
+    {type:'user',isMeta:true,sessionId:id,message:{content:[{type:'text',text:'Skill text about typography'}]}},
+    queued('prompt',[{type:'text',text:'Put Rename in the menu'}]), queued('task-notification','Background noise'),
+    {type:'assistant',sessionId:id,message:{content:[{type:'text',text:'The sidebar menu is ready'}]}}
+  ].map(r=>JSON.stringify(r)).join('\n'));
+  const s = await new SessionIndex().readSession('claude',file,await fs.stat(file));
+  assert.equal(s.searchText,'Plan the sidebar\nPut Rename in the menu\nThe sidebar menu is ready');
+  assert.deepEqual((await passages(s,'sidebar menu')).map(hit => hit.text), ['The sidebar menu is ready']);
+  assert.deepEqual((await passages(s,'plan rename')).map(hit => hit.text), ['Plan the sidebar','Put Rename in the menu']);
+  assert.equal((await passages(s,'debar')).length, 0);
+  assert.equal((await passages(s,'debar',undefined,true)).length, 2);
+});
+
 test('A cross-project Claude handoff retains its source link and indexes tool paths',async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'atlas-handoff-'));
   t.after(() => fs.rm(root,{recursive:true,force:true}));
