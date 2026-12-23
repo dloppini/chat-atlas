@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.70 - 23 December 2026
+
+- Mark a chat done from the sidebar: point at a chat and select the circle beside its age. Sidebar search still finds done chats, with a check mark; select it to reopen one.
+- In a VS Code window without an open folder, Claude chats that ran in your home folder open in the Claude sidebar instead of a separate tab.
+
 ## 0.1.69 - 22 December 2026
 
 - Older Codex chats are back on the board, in the sidebar and in search. Codex now compresses chats it has not used for a while, and Chat Atlas skipped the compressed files, so whole projects could look empty. Their status, notes and project are unchanged. Reading them needs a recent VS Code version.

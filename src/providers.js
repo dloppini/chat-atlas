@@ -1,13 +1,16 @@
 'use strict';
 const path = require('node:path');
+const os = require('node:os');
 const { UUID, claudeProjectPrompt } = require('./core');
 const { canonicalProjectPath } = require('../media/projects');
 const { codexBinary, createCodexProjectChat } = require('./codex-chat');
 const { openClaudeProjectTab } = require('./claude-tabs');
 
 function isProjectWorkspace(vscode, cwd) {
-  const folders = vscode.workspace.workspaceFolders;
-  return folders?.[0]?.uri.scheme === 'file' && canonicalProjectPath(folders[0].uri.fsPath) === canonicalProjectPath(cwd);
+  const first = vscode.workspace.workspaceFolders?.[0];
+  // In a window without a folder, Claude runs its sidebar in the home folder.
+  const root = first ? first.uri.scheme === 'file' && first.uri.fsPath : os.homedir();
+  return Boolean(root) && canonicalProjectPath(root) === canonicalProjectPath(cwd);
 }
 
 // These provider-owned routes are version-sensitive. Keep all native routing here.
@@ -32,8 +35,8 @@ async function openNativeSession(vscode, session, editor = false) {
     const commands = await vscode.commands.getCommands(true);
     if (commands.includes('claude-vscode.editor.open') && commands.includes('claude-vscode.sidebar.open')) {
       if (!editor) await vscode.commands.executeCommand('claude-vscode.sidebar.open');
-      // Anthropic 2.1.323 takes routing options as the sixth positional argument.
-      await vscode.commands.executeCommand('claude-vscode.editor.open', session.id, undefined, undefined, undefined, false, editor ? undefined : { programmatic: 'honor-preferred-location' });
+      // Anthropic 2.1.323 takes routing options as the sixth positional argument. Without them, a tab changes the user's preferred location.
+      await vscode.commands.executeCommand('claude-vscode.editor.open', session.id, undefined, undefined, undefined, false, { programmatic: editor ? 'panel' : 'honor-preferred-location' });
       return true;
     }
   }

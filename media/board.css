@@ -907,6 +907,18 @@ body[data-theme=system]:is(.vscode-high-contrast,.vscode-high-contrast-light) .c
 /* Too narrow for one row: the search takes its own line, and sort and create project share the next. */
 .project-tools{container:project-tools/inline-size}
 @container project-tools (max-width:239px){.project-search{flex-basis:100%}}
+.project-chat{position:relative;display:flex;align-items:center}
+.project-chat .nav{flex:1}
+.project-chat-done{flex:none;margin-bottom:2px}
+.project-chat-done:hover,.project-chat-done.is-done{color:var(--accent)}
+.project-chat-done:not(.is-done,:hover) path{opacity:0}
+.project-chat-done svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+@media(hover:hover) and (pointer:fine){
+  .project-chat-done{position:absolute;right:2px;height:26px}
+  .project-chat-done:not(.is-done){opacity:0;pointer-events:none}
+  .project-chat:is(:hover,:focus-within) .project-chat-done{opacity:1;pointer-events:auto}
+  .project-chat:is(:hover,:focus-within,:has(.is-done)) .nav{padding-right:28px}
+}
 .project-chat-more{display:flex;gap:2px}
 .project-chat-more button{display:inline-flex;align-items:center;gap:6px;min-height:26px;padding:4px 7px;font-size:11px;color:var(--muted)}
 .project-chat-more button:hover{background:var(--fill);color:var(--text)}

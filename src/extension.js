@@ -827,7 +827,7 @@ function activate(context) {
         if (s.provider !== 'claude' || typeof m.text !== 'string' || !m.text.trim()) return;
         // Another extension's chat cannot be scrolled from here; its tab does offer VS Code's find box, which takes no initial text.
         await vscode.env.clipboard.writeText(m.text.trim().slice(0, 1000));
-        await resumeCard(s, { native: true }); publish();
+        await resumeCard(s, { editor: true }); publish();
         await new Promise(resolve => setTimeout(resolve, 600));
         await vscode.commands.executeCommand('editor.action.webvieweditor.showFind');
         return;

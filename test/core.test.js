@@ -480,8 +480,21 @@ test('Claude opens the primary project in a multi-root workspace without interru
   calls.length = 0;
   await openNativeSession(vscode, { provider: 'claude', id, cwd: 'C:/Code/chat-atlas' }, true);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0][6], undefined);
+  assert.deepEqual(calls[0][6], { programmatic: 'panel' });
   assert.deepEqual(vscode.workspace.workspaceFolders, original);
+});
+test('Without an open folder, Claude chats from the home folder use the sidebar', async t => {
+  const { vscode, calls, context } = await newChatFixture(t);
+  for (const folders of [undefined, []]) {
+    vscode.workspace.workspaceFolders = folders;
+    calls.length = 0;
+    await openNativeSession(vscode, { provider: 'claude', id, cwd: os.homedir() });
+    assert.deepEqual(calls.map(call => call[0]), ['claude-vscode.sidebar.open', 'claude-vscode.editor.open']);
+    assert.deepEqual(calls[1][6], { programmatic: 'honor-preferred-location' });
+    calls.length = 0;
+    await openNewProjectChat(vscode, 'claude', os.homedir(), context);
+    assert.deepEqual(calls, [['claude-vscode.sidebar.open'], ['claude-vscode.newConversation']]);
+  }
 });
 
 

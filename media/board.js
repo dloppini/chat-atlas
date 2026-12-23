@@ -1703,7 +1703,15 @@ function render(pageScroll = captureScrollPosition()) {
       const name = markWords('project-chat-title', s.title, sidebarPatterns), label = el('span', 'project-chat-label');
       label.append(name); if (snippet) label.append(markWords('project-chat-match', snippet, sidebarPatterns));
       nav.append(label, el('span', 'project-count', age.replace(' ago', '')));
-      child.append(nav); return child;
+      const isDone = s.status === 'Done', done = button('', 'project-action project-chat-done', () => {
+        const buttons = () => [...$('projects').querySelectorAll('.project-chat-done')], index = buttons().indexOf(done);
+        update(s, { done: !isDone });
+        // Marking done removes the row, so focus moves to the chat that takes its place.
+        (buttons()[index] || buttons().at(-1) || $('project-search')).focus({ preventScroll: true });
+      }, `${isDone ? 'Reopen' : 'Mark done'}: ${s.title}`);
+      const check = svgNode('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }); check.append(svgNode('circle', { cx: 12, cy: 12, r: 9 }), svgNode('path', { d: 'm8 12.3 2.8 2.8L16 9.6' }));
+      done.classList.toggle('is-done', isDone); done.append(check);
+      child.append(nav, done); return child;
     });
     if (!matchedChats.has(key) && latest.length > CHATS_SHOWN) {
       const more = el('div', 'project-chat project-chat-more');
